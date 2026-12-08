@@ -8,9 +8,13 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 #if VRC_WORLDS_SDK && UDON
+using System.Reflection;
+using UnityEngine.UIElements;
 using VRC.Core;
 using VRC.SDK3.Editor;
+using VRC.SDKBase;
 using VRC.SDKBase.Editor.Api;
+using VRC.SDKBase.Editor.Elements;
 #endif
 
 // Lets the shell drive the open editor with nobody at it. Installed in Assets/VRChatWorldUnityAutomation/ by the
@@ -23,20 +27,35 @@ using VRC.SDKBase.Editor.Api;
 //   save                             save the open scenes
 //   play <seconds> [<text>|<text>…]  enter Play Mode; leave it once every text has been logged, or after <seconds>
 //   stop                             leave Play Mode
+//   platform [windows|android|ios]   switch the build platform (what `upload` builds for), or say which it is
+//   login                            check that the VRChat SDK is signed in (from its saved credentials)
 //   upload                           build the open scene and upload it as a new version of its world (the one in
 //                                    its PipelineManager), as the VRChat SDK control panel's Build and Upload does
 // A modal dialog (e.g. an editor script's error dialog) stops the editor, and so the queue, until someone closes it.
-// Entering Play Mode reloads the domain, so the state of a command in progress is kept in SessionState. `upload` is
-// compiled only with the VRChat Worlds SDK (VRC_WORLDS_SDK, set by the assembly definition) and when the UDON define
-// is set: the SDK's VRC.SDK3.Editor assembly compiles only with it, and UDON is per platform, so it can be missing
-// for a moment while the editor switches platform (e.g. a multi-platform upload switching to Android).
+// Entering Play Mode, compiling and switching platform reload the domain, so the state of a command in progress is kept
+// in SessionState. `login` and `upload` are compiled only with the VRChat Worlds SDK (VRC_WORLDS_SDK, set by the
+// assembly definition) and when the UDON define is set: the SDK's VRC.SDK3.Editor assembly compiles only with it, and
+// UDON is per platform, so it can be missing for a moment while the editor switches platform.
+//
+// SDK sign-in: `login` and `upload` check it first; signed out, they say so and show the developer a Windows
+// notification (the agent should also notify them through the session, which reaches them away from the computer).
+//
+// VRChat's copyright agreement: the SDK asks for it once per Unity session per world, before uploading. It's the
+// developer's own certification, so it's left for them, unless they opted in for this project: a file named
+// AcceptCopyright in the project's root, named on a line of its own in .gitignore or .git/info/exclude (so it stays on
+// their computer) and not tracked by git. Then the trigger presses the agreement's OK itself, so the SDK records the
+// agreement with VRChat as when the developer presses it, and logs that it did.
 [InitializeOnLoad]
 public static class EditorTrigger {
     const string Folder = "Temp/EditorTrigger";
     const string QueuePath = Folder + "/queue.txt";
     const string LogPath = Folder + "/log.txt";
 
-    const string KeyState = "EditorTrigger.state"; // StateIdle, StateCompile, StatePlay or StateUpload
+    const string AcceptPath = Folder + "/accept-copyright.txt"; // "yes" while an opted-in upload runs (trigger.ps1)
+
+    const string KeyState = "EditorTrigger.state"; // StateIdle, StateCompile, StatePlay, StatePlatform or StateSdk
+    const string KeySdkVerb = "EditorTrigger.sdkVerb"; // the SDK command running (login, upload)
+    const string KeyTarget = "EditorTrigger.target"; // the BuildTarget being switched to
     const string KeyDeadline = "EditorTrigger.deadline"; // editor time the command gives up (or, compiling, settles)
     const string KeyStartDeadline = "EditorTrigger.startDeadline"; // editor time Play Mode must have started by
     const string KeyWaitFor = "EditorTrigger.waitFor"; // texts not logged yet, separated by '|'
@@ -48,17 +67,20 @@ public static class EditorTrigger {
     const string StateIdle = "";
     const string StateCompile = "compile";
     const string StatePlay = "play";
-    const string StateUpload = "upload";
+    const string StatePlatform = "platform";
+    const string StateSdk = "sdk";
 
     const double PollSeconds = 0.5;
     const double SettleSeconds = 2; // quiet time after a refresh before it counts as done
     const double StartSeconds = 60; // Play Mode must start within this (it won't with compile errors)
+    const double PlatformSeconds = 1500; // a platform switch (a reimport) must be done within this
     const int LoginSeconds = 60; // the SDK must be logged in within this of opening its control panel
     const int MaxErrorsLogged = 20;
     const string Prefix = "[EditorTrigger] ";
+    const string AcceptFileName = "AcceptCopyright";
 
     static double nextPoll;
-    static bool uploading; // an upload runs in this domain (a domain reload would have ended it)
+    static bool sdkBusy; // an SDK command runs in this domain (a domain reload would have ended it)
 
     static EditorTrigger() {
         EditorApplication.update += Update;
@@ -76,9 +98,13 @@ public static class EditorTrigger {
             StepPlay(now);
             return;
         }
-        if (state == StateUpload) {
-            if (!uploading) {
-                Log("upload: interrupted by a domain reload");
+        if (state == StatePlatform) {
+            StepPlatform(now);
+            return;
+        }
+        if (state == StateSdk) {
+            if (!sdkBusy) {
+                Log(SessionState.GetString(KeySdkVerb, "upload") + ": interrupted by a domain reload");
                 Finish();
             }
             return;
@@ -145,11 +171,16 @@ public static class EditorTrigger {
                 if (EditorApplication.isPlaying) EditorApplication.ExitPlaymode();
                 Log(EditorApplication.isPlaying ? "leaving Play Mode" : "stop: not in Play Mode");
                 break;
+            case "platform":
+                StartPlatform(arg, now);
+                break;
+            case "login":
             case "upload":
 #if VRC_WORLDS_SDK && UDON
-                Upload();
+                if (verb == "login") Login();
+                else Upload();
 #else
-                Log("upload: needs the VRChat Worlds SDK (com.vrchat.worlds) and the UDON define for this platform");
+                Log(verb + ": needs the VRChat Worlds SDK (com.vrchat.worlds) and the UDON define for this platform");
 #endif
                 break;
             default:
@@ -181,55 +212,371 @@ public static class EditorTrigger {
         EditorApplication.EnterPlaymode();
     }
 
+    // ---- platform ----
+
+    static bool TryGetTarget(string name, out BuildTargetGroup group, out BuildTarget target) {
+        switch (name.ToLowerInvariant()) {
+            case "windows":
+            case "pc":
+                group = BuildTargetGroup.Standalone;
+                target = BuildTarget.StandaloneWindows64;
+                return true;
+            case "android":
+            case "quest":
+                group = BuildTargetGroup.Android;
+                target = BuildTarget.Android;
+                return true;
+            case "ios":
+                group = BuildTargetGroup.iOS;
+                target = BuildTarget.iOS;
+                return true;
+        }
+        group = BuildTargetGroup.Unknown;
+        target = BuildTarget.NoTarget;
+        return false;
+    }
+
+    static string PlatformName(BuildTarget target) {
+        switch (target) {
+            case BuildTarget.StandaloneWindows:
+            case BuildTarget.StandaloneWindows64:
+                return "windows";
+            case BuildTarget.Android:
+                return "android";
+            case BuildTarget.iOS:
+                return "ios";
+        }
+        return target.ToString();
+    }
+
+    static void StartPlatform(string arg, double now) {
+        BuildTarget active = EditorUserBuildSettings.activeBuildTarget;
+        if (arg == "") {
+            Log("platform: is " + PlatformName(active));
+            return;
+        }
+        BuildTargetGroup group;
+        BuildTarget target;
+        if (!TryGetTarget(arg, out group, out target)) {
+            Log("platform: unknown platform " + arg + " (windows, android or ios)");
+            return;
+        }
+        if (active == target) {
+            Log("platform: now " + PlatformName(target) + " (already)");
+            return;
+        }
+        if (!BuildPipeline.IsBuildTargetSupported(group, target)) {
+            Log("platform: this Unity has no " + PlatformName(target) + " build support (add the module in Unity Hub)");
+            return;
+        }
+        Log("platform: switching to " + PlatformName(target) + " (a reimport; can take minutes the first time)");
+        SessionState.SetString(KeyTarget, target.ToString());
+        SessionState.SetString(KeyStartDeadline, (now + PlatformSeconds).ToString("R", CultureInfo.InvariantCulture));
+        SessionState.SetString(KeyDeadline, (now + SettleSeconds).ToString("R", CultureInfo.InvariantCulture));
+        SessionState.SetString(KeyState, StatePlatform);
+        if (!EditorUserBuildSettings.SwitchActiveBuildTarget(group, target)) {
+            Log("platform: switching to " + PlatformName(target) + " failed (see the Editor log)");
+            Finish();
+        }
+    }
+
+    // Done once the target is active and the editor has stopped importing and compiling for a moment.
+    static void StepPlatform(double now) {
+        if (EditorApplication.isCompiling || EditorApplication.isUpdating) {
+            SessionState.SetString(KeyDeadline, (now + SettleSeconds).ToString("R", CultureInfo.InvariantCulture));
+            return;
+        }
+        string wanted = SessionState.GetString(KeyTarget, "");
+        bool active = EditorUserBuildSettings.activeBuildTarget.ToString() == wanted;
+        if (active && now >= GetTime(KeyDeadline)) {
+            Log("platform: now " + PlatformName(EditorUserBuildSettings.activeBuildTarget));
+            Finish();
+        } else if (!active && now > GetTime(KeyStartDeadline)) {
+            Log("platform: still " + PlatformName(EditorUserBuildSettings.activeBuildTarget) + " after waiting for "
+                + wanted + " (see the Editor log)");
+            Finish();
+        }
+    }
+
+    // ---- notifications and the copyright opt-in (no SDK needed) ----
+
+    // Shows the developer a Windows notification (a toast, through Windows PowerShell) without waiting for it.
+    static void Notify(string title, string message) {
+        string script =
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
+            + "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
+            + "$x = New-Object Windows.Data.Xml.Dom.XmlDocument;"
+            + "$x.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>" + XmlText(title) + "</text><text>"
+            + XmlText(message) + "</text></binding></visual></toast>');"
+            + "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
+            + "'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe')"
+            + ".Show((New-Object Windows.UI.Notifications.ToastNotification $x))";
+        try {
+            System.Diagnostics.ProcessStartInfo start = new System.Diagnostics.ProcessStartInfo("powershell.exe",
+                "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand "
+                + Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script)));
+            start.UseShellExecute = false;
+            start.CreateNoWindow = true;
+            System.Diagnostics.Process.Start(start);
+        } catch (Exception e) {
+            Debug.LogWarning(Prefix + "couldn't show a notification: " + e.Message);
+        }
+    }
+
+    // Escaped for XML inside a single-quoted PowerShell string.
+    static string XmlText(string text) {
+        return System.Security.SecurityElement.Escape(text).Replace("'", "''");
+    }
+
+    // Whether the developer opted in to having the copyright agreement accepted for them in this project: the file
+    // AcceptCopyright in the project's root, named on a line of its own ("AcceptCopyright" or "/AcceptCopyright") in
+    // .gitignore or .git/info/exclude, and not tracked by git. Otherwise why not, or null when there's no such file.
+    static bool CopyrightOptIn(out string why) {
+        string root = Directory.GetCurrentDirectory();
+        if (!File.Exists(Path.Combine(root, AcceptFileName))) {
+            why = null;
+            return false;
+        }
+        string gitDir = GitDirectory(root);
+        bool named = NamesFile(Path.Combine(root, ".gitignore"))
+            || (gitDir != null && NamesFile(Path.Combine(gitDir, "info", "exclude")));
+        if (!named) {
+            why = AcceptFileName + " isn't named on a line of its own in .gitignore or .git/info/exclude";
+            return false;
+        }
+        if (GitTracks(root)) {
+            why = AcceptFileName + " is tracked by git";
+            return false;
+        }
+        why = null;
+        return true;
+    }
+
+    static bool NamesFile(string ignoreFile) {
+        if (!File.Exists(ignoreFile)) return false;
+        foreach (string raw in File.ReadAllLines(ignoreFile)) {
+            string line = raw.Trim();
+            if (line == AcceptFileName || line == "/" + AcceptFileName) return true;
+        }
+        return false;
+    }
+
+    // The repository's git directory (its common one, for a worktree), or null.
+    static string GitDirectory(string root) {
+        string dotGit = Path.Combine(root, ".git");
+        if (Directory.Exists(dotGit)) return dotGit;
+        if (!File.Exists(dotGit)) return null;
+        string text = File.ReadAllText(dotGit).Trim();
+        if (!text.StartsWith("gitdir:")) return null;
+        string dir = text.Substring(7).Trim();
+        if (!Path.IsPathRooted(dir)) dir = Path.GetFullPath(Path.Combine(root, dir));
+        string common = Path.Combine(dir, "commondir");
+        if (File.Exists(common)) dir = Path.GetFullPath(Path.Combine(dir, File.ReadAllText(common).Trim()));
+        return dir;
+    }
+
+    // Whether git tracks AcceptCopyright; true too when git can't say (not installed, …), to stay on the safe side.
+    static bool GitTracks(string root) {
+        try {
+            System.Diagnostics.ProcessStartInfo start = new System.Diagnostics.ProcessStartInfo("git",
+                "ls-files --error-unmatch -- " + AcceptFileName);
+            start.WorkingDirectory = root;
+            start.UseShellExecute = false;
+            start.CreateNoWindow = true;
+            start.RedirectStandardOutput = true;
+            start.RedirectStandardError = true;
+            using (System.Diagnostics.Process git = System.Diagnostics.Process.Start(start)) {
+                git.StandardOutput.ReadToEnd();
+                git.StandardError.ReadToEnd();
+                if (!git.WaitForExit(10000)) return true;
+                return git.ExitCode != 1;
+            }
+        } catch (Exception) {
+            return true;
+        }
+    }
+
+    static void SetAcceptFile(bool optedIn) {
+        try {
+            Directory.CreateDirectory(Folder);
+            if (optedIn) File.WriteAllText(AcceptPath, "yes");
+            else if (File.Exists(AcceptPath)) File.Delete(AcceptPath);
+        } catch (IOException) {
+        }
+    }
+
 #if VRC_WORLDS_SDK && UDON
+    // ---- SDK commands ----
+
+    static async void Login() {
+        BeginSdk("login");
+        try {
+            if (await EnsureLoggedIn("login")) Log("login: logged in as " + APIUser.CurrentUser.displayName);
+        } catch (Exception e) {
+            Log("login failed: " + e.GetType().Name + ": " + FirstLine(e.Message));
+        } finally {
+            EndSdk();
+        }
+    }
+
     // Opens the SDK control panel if needed, waits for it to log in, then builds and uploads through its public
     // builder API. The SDK's build checks (the project's own IVRCSDKBuildRequestedCallbacks too) can still cancel it.
     static async void Upload() {
-        uploading = true;
-        SessionState.SetString(KeyState, StateUpload);
+        BeginSdk("upload");
+        bool optedIn = false;
         try {
             PipelineManager pipeline = UnityEngine.Object.FindObjectOfType<PipelineManager>();
             if (pipeline == null || string.IsNullOrEmpty(pipeline.blueprintId)) {
                 Log("upload: the scene has no world ID yet; upload it once from the control panel");
                 return;
             }
-            // The panel logs in from its drawing code, which doesn't run while Unity is in the background, so this
-            // starts the login (from the saved credentials) itself and keeps the panel repainting until it's done.
-            EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel");
-            for (int i = 0; i < LoginSeconds * 2 && !APIUser.IsLoggedIn; i++) {
-                if (VRCSdkControlPanel.window != null) {
-                    VRCSdkControlPanel.InitAccount();
-                    VRCSdkControlPanel.window.Repaint();
-                }
-                await Task.Delay(500);
-            }
-            if (!APIUser.IsLoggedIn) {
-                Log("upload: the SDK isn't logged in; log in on the control panel");
-                return;
-            }
+            if (!await EnsureLoggedIn("upload")) return;
+            Log("upload: logged in as " + APIUser.CurrentUser.displayName);
             IVRCSdkWorldBuilderApi builder;
             if (!VRCSdkControlPanel.TryGetBuilder(out builder)) {
                 Log("upload: the control panel has no world builder");
                 return;
             }
             VRCWorld world = await VRCApi.GetWorld(pipeline.blueprintId, true);
-            Log("upload: building and uploading " + world.Name + " (" + pipeline.blueprintId + ")");
+            Log("upload: building and uploading " + world.Name + " (" + pipeline.blueprintId + ") for "
+                + PlatformName(EditorUserBuildSettings.activeBuildTarget));
             // The SDK asks for its copyright ownership agreement once per Unity session per world, as a modal in the
-            // control panel's Build section that waits for OK. It's the developer's own certification, so it's left
-            // for them; this only says the upload is waiting on it. The SDK keeps the worlds agreed to this session in
+            // control panel's Build section that waits for OK. The SDK keeps the worlds agreed to this session in
             // this SessionState key (VRCCopyrightAgreement, not public API: if it moves, the note just shows anyway).
             string agreed = SessionState.GetString("VRCSdkControlPanel.CopyrightAgreement.ContentList", "");
             if (Array.IndexOf(agreed.Split(';'), world.ID) < 0) {
-                Log("upload: waiting for the developer to accept VRChat's \"Copyright ownership agreement\" (OK in the "
-                    + "control panel's Build section; asked once per Unity session per world)");
+                string why;
+                optedIn = CopyrightOptIn(out why);
+                if (optedIn) {
+                    Log("upload: AcceptCopyright is set up: the trigger will press OK on VRChat's \"Copyright "
+                        + "ownership agreement\" for " + world.Name + " on the developer's behalf");
+                    SetAcceptFile(true);
+                    AcceptCopyrightWhenShown(world.Name);
+                } else {
+                    Log("upload: waiting for the developer to accept VRChat's \"Copyright ownership agreement\" (OK in "
+                        + "the control panel's Build section; asked once per Unity session per world)"
+                        + (why != null ? "; AcceptCopyright not used: " + why : ""));
+                }
             }
             await builder.BuildAndUpload(world);
             Log("upload: done");
         } catch (Exception e) {
             Log("upload failed: " + e.GetType().Name + ": " + FirstLine(e.Message));
         } finally {
-            uploading = false;
-            Finish();
+            if (optedIn) SetAcceptFile(false);
+            EndSdk();
+        }
+    }
+
+    static void BeginSdk(string verb) {
+        sdkBusy = true;
+        SessionState.SetString(KeySdkVerb, verb);
+        SessionState.SetString(KeyState, StateSdk);
+    }
+
+    static void EndSdk() {
+        sdkBusy = false;
+        Finish();
+    }
+
+    // Logs the SDK in from its saved credentials, which the control panel only does from its drawing code, which
+    // doesn't run while Unity is in the background: so this opens the panel, starts the login itself and keeps the
+    // panel repainting until it's done. Signed out (no saved credentials, or they no longer work): logs it, notifies
+    // the developer and returns false.
+    static async Task<bool> EnsureLoggedIn(string verb) {
+        EditorApplication.ExecuteMenuItem("VRChat SDK/Show Control Panel");
+        if (!APIUser.IsLoggedIn && !ApiCredentials.Load()) {
+            SignedOut(verb);
+            return false;
+        }
+        for (int i = 0; i < LoginSeconds * 2 && !APIUser.IsLoggedIn; i++) {
+            if (VRCSdkControlPanel.window != null) {
+                VRCSdkControlPanel.InitAccount();
+                VRCSdkControlPanel.window.Repaint();
+            }
+            await Task.Delay(500);
+        }
+        if (APIUser.IsLoggedIn) return true;
+        SignedOut(verb);
+        return false;
+    }
+
+    static void SignedOut(string verb) {
+        Log(verb + ": the SDK isn't logged in (signed out); log in on the control panel (VRChat SDK > Show Control "
+            + "Panel). The developer was shown a notification");
+        Notify("VRChat SDK signed out", "Unity automation needs the VRChat SDK signed in for " + verb + " in "
+            + Path.GetFileName(Directory.GetCurrentDirectory()) + ". Sign in on the VRChat SDK control panel.");
+    }
+
+    // Presses OK on the SDK's copyright agreement modal once it shows, for an opted-in project (CopyrightOptIn). Only
+    // a modal whose text is VRCCopyrightAgreement.AgreementText, with its action button reading OK, is pressed. Gives
+    // up when the upload ends (the accept file is gone) or after 15 minutes.
+    static async void AcceptCopyrightWhenShown(string worldName) {
+        DateTime giveUp = DateTime.Now.AddMinutes(15);
+        Button pressed = null;
+        int sinceSubmit = 0;
+        while (DateTime.Now < giveUp && File.Exists(AcceptPath)) {
+            await Task.Delay(250);
+            Modal modal = FindCopyrightModal();
+            if (modal == null) {
+                if (pressed != null) {
+                    Log("upload: accepted VRChat's \"Copyright ownership agreement\" for " + worldName
+                        + " (AcceptCopyright)");
+                    return;
+                }
+                continue;
+            }
+            Button ok = modal.Q<Button>("modal-action-button");
+            if (ok == null || ok.text != "OK") {
+                Log("upload: the copyright agreement's OK button wasn't found; waiting for the developer to press it");
+                Notify("VRChat upload waiting", "Press OK on the copyright agreement in the VRChat SDK control panel.");
+                return;
+            }
+            if (pressed == null || sinceSubmit >= 8) {
+                Press(ok, pressed != null);
+                pressed = ok;
+                sinceSubmit = 0;
+            } else {
+                sinceSubmit++;
+            }
+        }
+    }
+
+    // The visible copyright agreement modal in the control panel, or null.
+    static Modal FindCopyrightModal() {
+        if (VRCSdkControlPanel.window == null || VRCSdkControlPanel.window.rootVisualElement == null) return null;
+        foreach (Modal modal in VRCSdkControlPanel.window.rootVisualElement.Query<Modal>().ToList()) {
+            if (!modal.IsOpen) continue;
+            foreach (Label label in modal.Query<Label>().ToList()) {
+                if (label.text == VRCCopyrightAgreement.AgreementText) return modal;
+            }
+        }
+        return null;
+    }
+
+    // Presses a UI Toolkit button as a keyboard submit would (the Button's own handling of it); a second try, when
+    // the first didn't close the modal, invokes its Clickable directly.
+    static void Press(Button button, bool again) {
+        if (!again) {
+            using (NavigationSubmitEvent submit = NavigationSubmitEvent.GetPooled()) {
+                submit.target = button;
+                button.SendEvent(submit);
+            }
+            return;
+        }
+        MethodInfo simulate = typeof(Clickable).GetMethod("SimulateSingleClick",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        if (simulate == null || button.clickable == null) return;
+        ParameterInfo[] parameters = simulate.GetParameters();
+        object[] args = new object[parameters.Length];
+        using (NavigationSubmitEvent submitAgain = NavigationSubmitEvent.GetPooled()) {
+            submitAgain.target = button;
+            for (int i = 0; i < parameters.Length; i++) {
+                if (typeof(EventBase).IsAssignableFrom(parameters[i].ParameterType)) args[i] = submitAgain;
+                else if (parameters[i].ParameterType == typeof(int)) args[i] = 0;
+                else args[i] = parameters[i].HasDefaultValue ? parameters[i].DefaultValue : null;
+            }
+            simulate.Invoke(button.clickable, args);
         }
     }
 #endif
@@ -308,6 +655,8 @@ public static class EditorTrigger {
         SessionState.EraseString(KeyWaitFor);
         SessionState.EraseString(KeyDeadline);
         SessionState.EraseString(KeyStartDeadline);
+        SessionState.EraseString(KeyTarget);
+        SessionState.EraseString(KeySdkVerb);
         SessionState.EraseBool(KeyPlayed);
         SessionState.EraseBool(KeyWaitedAll);
         SessionState.EraseBool(KeyExiting);

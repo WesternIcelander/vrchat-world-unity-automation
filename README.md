@@ -13,3 +13,13 @@ Ask Claude to create your `developer.md` (your VRChat accounts and profiles, VR 
 Ask Claude to set up testing automation in the project. It runs `install.ps1`, which adds the editor trigger in `Assets/VRChatWorldUnityAutomation/` (listed in `.git/info/exclude`, so it stays out of the repository) and a `TestingAutomation.md` for your settings for that project, kept out of git through either the project's `.gitignore` (one line to commit) or `.git/info/exclude`: Claude asks which. Click on Unity once so it compiles the trigger; after that it works with Unity in the background.
 
 How it all works: `SKILL.md`.
+
+## Scripts
+
+- `install.ps1`: installs or updates the editor trigger in a project.
+- `trigger.ps1`: queues editor commands (refresh, menu, play, save, platform, login, upload, …) and waits for their outcomes; stops on a dialog waiting for an answer (exit 3) and resumes with `-Resume`.
+- `dialogs.ps1`: lists the open dialogs of a project's Unity editor, or presses a button on one.
+- `notify.ps1`: shows a Windows notification.
+- `vrchat-clients.ps1`: starts, lists and stops VRChat clients.
+
+**VRChat's copyright agreement** is left for you to press OK on, unless you opt in for a project: put a file named `AcceptCopyright` in the project's root and name it on a line of its own in the project's `.gitignore` or `.git/info/exclude` (and don't commit it). The trigger then presses OK for you during its uploads of that project, which records the agreement with VRChat in your name, as pressing it yourself does.
