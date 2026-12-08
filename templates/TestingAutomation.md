@@ -15,6 +15,14 @@ This project's settings for the vrchat-world-unity-automation skill, specific to
 - **Done texts on each client:** e.g. the same as Play Mode
 - **Expected failures on some clients:** e.g. none
 
+## Test harness
+
+For `buildtest harness` and `upload harness` builds, driven through `harness.ps1` (see the skill's SKILL.md).
+
+- **Port:** (run `harness.ps1 port` to pick one)
+- **Accounts:** e.g. `Name 1`, `Name 2` (VRChat display names, exactly; `send -Account 0` is the first)
+- **Targets:** e.g. `World/Door`, `World/Hidden Panel` (optional; `#0`, `#1`… in commands, inactive objects too)
+
 ## Reminders
 
 Anything else to keep in mind when testing this project.

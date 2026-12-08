@@ -65,14 +65,21 @@ function Get-Outcome($verb, $line) {
             elseif ($line -like "upload failed*") { "failed" }
             elseif ($line -like "upload: *" -and $line -notlike "upload: building and uploading*" -and
                 $line -notlike "upload: waiting for the developer*" -and $line -notlike "upload: AcceptCopyright*" -and
-                $line -notlike "upload: accepted*" -and $line -notlike "upload: logged in as *") { "failed" }
+                $line -notlike "upload: accepted*" -and $line -notlike "upload: logged in as *" -and
+                $line -notlike "upload: test harness *") { "failed" }
+        }
+        "buildtest" {
+            if ($line -eq "buildtest: done") { "done" }
+            elseif ($line -like "buildtest failed*") { "failed" }
+            elseif ($line -like "buildtest: *" -and $line -notlike "buildtest: building *" -and
+                $line -notlike "buildtest: test harness *") { "failed" }
         }
     }
 }
 
 function Get-Timeout($command) {
     $parts = $command -split ' ', 3
-    if ($parts[0] -eq "upload" -or $parts[0] -eq "platform") { return 1800 }
+    if ($parts[0] -eq "upload" -or $parts[0] -eq "platform" -or $parts[0] -eq "buildtest") { return 1800 }
     if ($parts[0] -eq "play" -and $parts.Count -gt 1 -and $parts[1] -match '^\d+(\.\d+)?$') {
         return $TimeoutSeconds + [double]$parts[1]
     }

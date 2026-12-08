@@ -29,8 +29,11 @@ using VRC.SDKBase.Editor.Elements;
 //   stop                             leave Play Mode
 //   platform [windows|android|ios]   switch the build platform (what `upload` builds for), or say which it is
 //   login                            check that the VRChat SDK is signed in (from its saved credentials)
-//   upload                           build the open scene and upload it as a new version of its world (the one in
-//                                    its PipelineManager), as the VRChat SDK control panel's Build and Upload does
+//   upload [harness]                 build the open scene and upload it as a new version of its world (the one in
+//                                    its PipelineManager), as the VRChat SDK control panel's Build and Upload does;
+//                                    with harness, the test harness is built in (a test upload)
+//   buildtest [<clients>] [vr] [harness]   build the open scene and start local test clients on it (desktop unless
+//                                    vr), as the control panel's Build & Test does; harness builds the test harness in
 // A modal dialog (e.g. an editor script's error dialog) stops the editor, and so the queue, until someone closes it.
 // Entering Play Mode, compiling and switching platform reload the domain, so the state of a command in progress is kept
 // in SessionState. `login` and `upload` are compiled only with the VRChat Worlds SDK (VRC_WORLDS_SDK, set by the
@@ -52,6 +55,7 @@ public static class EditorTrigger {
     const string LogPath = Folder + "/log.txt";
 
     const string AcceptPath = Folder + "/accept-copyright.txt"; // "yes" while an opted-in upload runs (trigger.ps1)
+    const string KeepPath = Folder + "/keep-harness.txt"; // a test build with the harness runs (AutomationTestHarnessSetup)
 
     const string KeyState = "EditorTrigger.state"; // StateIdle, StateCompile, StatePlay, StatePlatform or StateSdk
     const string KeySdkVerb = "EditorTrigger.sdkVerb"; // the SDK command running (login, upload)
@@ -176,9 +180,11 @@ public static class EditorTrigger {
                 break;
             case "login":
             case "upload":
+            case "buildtest":
 #if VRC_WORLDS_SDK && UDON
                 if (verb == "login") Login();
-                else Upload();
+                else if (verb == "upload") Upload(arg);
+                else BuildTest(arg);
 #else
                 Log(verb + ": needs the VRChat Worlds SDK (com.vrchat.worlds) and the UDON define for this platform");
 #endif
@@ -421,25 +427,41 @@ public static class EditorTrigger {
 
     // Opens the SDK control panel if needed, waits for it to log in, then builds and uploads through its public
     // builder API. The SDK's build checks (the project's own IVRCSDKBuildRequestedCallbacks too) can still cancel it.
-    static async void Upload() {
+    // With "harness", the test harness goes into the build (a test upload; see AddHarness).
+    static async void Upload(string arg) {
         BeginSdk("upload");
         bool optedIn = false;
+        bool harness = false;
+        string outcome = null;
         try {
+            if (arg != "" && arg != "harness") {
+                outcome = "upload: unknown argument " + arg + " (only harness)";
+                return;
+            }
             PipelineManager pipeline = UnityEngine.Object.FindObjectOfType<PipelineManager>();
             if (pipeline == null || string.IsNullOrEmpty(pipeline.blueprintId)) {
-                Log("upload: the scene has no world ID yet; upload it once from the control panel");
+                outcome = "upload: the scene has no world ID yet; upload it once from the control panel";
                 return;
             }
             if (!await EnsureLoggedIn("upload")) return;
             Log("upload: logged in as " + APIUser.CurrentUser.displayName);
             IVRCSdkWorldBuilderApi builder;
             if (!VRCSdkControlPanel.TryGetBuilder(out builder)) {
-                Log("upload: the control panel has no world builder");
+                outcome = "upload: the control panel has no world builder";
                 return;
             }
+            outcome = CheckBuilder(builder, "upload");
+            if (outcome != null) return;
             VRCWorld world = await VRCApi.GetWorld(pipeline.blueprintId, true);
+            if (arg == "harness") {
+                outcome = AddHarness("upload");
+                if (outcome != null) return;
+                harness = true;
+            } else {
+                KeepHarness(false);
+            }
             Log("upload: building and uploading " + world.Name + " (" + pipeline.blueprintId + ") for "
-                + PlatformName(EditorUserBuildSettings.activeBuildTarget));
+                + PlatformName(EditorUserBuildSettings.activeBuildTarget) + (harness ? " with the test harness" : ""));
             // The SDK asks for its copyright ownership agreement once per Unity session per world, as a modal in the
             // control panel's Build section that waits for OK. The SDK keeps the worlds agreed to this session in
             // this SessionState key (VRCCopyrightAgreement, not public API: if it moves, the note just shows anyway).
@@ -459,13 +481,149 @@ public static class EditorTrigger {
                 }
             }
             await builder.BuildAndUpload(world);
-            Log("upload: done");
+            outcome = "upload: done";
         } catch (Exception e) {
-            Log("upload failed: " + e.GetType().Name + ": " + FirstLine(e.Message));
+            outcome = "upload failed: " + e.GetType().Name + ": " + FirstLine(e.Message);
         } finally {
             if (optedIn) SetAcceptFile(false);
+            if (harness) RemoveHarness("upload");
+            if (outcome != null) Log(outcome);
             EndSdk();
         }
+    }
+
+    // Builds the open scene and starts local test clients on it, as the control panel's Build & Test does: no upload,
+    // no world ID needed. Arguments: the number of clients (0 to 8, default 1; 0 only builds), "vr" to let them start in VR (otherwise
+    // they start on desktop), and "harness" to build the test harness in (see AddHarness). These set the panel's own
+    // "Number of Clients" and "Force Non-VR" settings, which stay set afterwards. The SDK launches the clients itself,
+    // with profiles 0, 1, 2… in turn.
+    static async void BuildTest(string arg) {
+        BeginSdk("buildtest");
+        bool harness = false;
+        string outcome = null;
+        try {
+            int clients = 1;
+            bool vr = false;
+            bool withHarness = false;
+            foreach (string word in arg.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
+                int number;
+                if (word == "vr") {
+                    vr = true;
+                } else if (word == "harness") {
+                    withHarness = true;
+                } else if (int.TryParse(word, out number) && number >= 0 && number <= 8) {
+                    clients = number;
+                } else {
+                    outcome = "buildtest: unknown argument " + word
+                        + " (give the number of clients, 0 to 8, vr and/or harness)";
+                    return;
+                }
+            }
+            if (!await EnsureLoggedIn("buildtest")) return;
+            IVRCSdkWorldBuilderApi builder;
+            if (!VRCSdkControlPanel.TryGetBuilder(out builder)) {
+                outcome = "buildtest: the control panel has no world builder";
+                return;
+            }
+            outcome = CheckBuilder(builder, "buildtest");
+            if (outcome != null) return;
+            if (!SetSdkSetting("NumClients", clients) || !SetSdkSetting("ForceNoVR", !vr)) {
+                outcome = "buildtest: can't set the SDK's Build & Test settings (VRCSettings.NumClients, ForceNoVR)";
+                return;
+            }
+            if (withHarness) {
+                outcome = AddHarness("buildtest");
+                if (outcome != null) return;
+                harness = true;
+            } else {
+                KeepHarness(false);
+            }
+            Log("buildtest: building " + SceneManager.GetActiveScene().name + " and starting " + clients
+                + (clients == 1 ? " client" : " clients") + (vr ? " (VR allowed)" : " on desktop")
+                + (harness ? " with the test harness" : ""));
+            await builder.BuildAndTest();
+            outcome = "buildtest: done";
+        } catch (Exception e) {
+            outcome = "buildtest failed: " + e.GetType().Name + ": " + FirstLine(e.Message);
+        } finally {
+            if (harness) RemoveHarness("buildtest");
+            if (outcome != null) Log(outcome);
+            EndSdk();
+        }
+    }
+
+    // The builder finds the scene's descriptor only when the control panel draws it, which it doesn't with Unity in
+    // the background: IsValidBuilder does the same lookup. Null when the scene can be built, else the outcome line.
+    static string CheckBuilder(IVRCSdkWorldBuilderApi builder, string verb) {
+        MethodInfo validate = builder.GetType().GetMethod("IsValidBuilder");
+        if (validate == null) return null;
+        object[] parameters = { null };
+        if ((bool)validate.Invoke(builder, parameters)) return null;
+        return verb + ": the scene can't be built: " + FirstLine((string)parameters[0] ?? "(no reason given)");
+    }
+
+    // ---- The test harness ----
+    // AutomationTestHarnessSetup (Assets/VRChatWorldUnityAutomation/TestHarness/Editor, in Assembly-CSharp-Editor,
+    // which this assembly can't reference) adds the harness to the open scene and takes it out; it also strips it
+    // from every build unless the keep file exists. So a test build adds it, saves, writes the keep file, builds, then
+    // deletes the keep file, removes the harness and saves again: the scene on disk ends as it was.
+
+    // Null when the harness is in and saved, else the outcome line.
+    static string AddHarness(string verb) {
+        string result = CallHarness("Add");
+        if (result == null) return verb + ": the test harness isn't installed (Assets/" + "VRChatWorldUnityAutomation/"
+            + "TestHarness; run install.ps1)";
+        if (!result.StartsWith("added")) return verb + ": can't add the test harness: " + result;
+        if (!EditorSceneManager.SaveOpenScenes()) {
+            CallHarness("Remove");
+            return verb + ": can't add the test harness: saving the scene failed";
+        }
+        KeepHarness(true);
+        Log(verb + ": test harness " + result);
+        return null;
+    }
+
+    static void RemoveHarness(string verb) {
+        KeepHarness(false);
+        string result = CallHarness("Remove") ?? "isn't installed";
+        EditorSceneManager.SaveOpenScenes();
+        Log(verb + ": test harness " + result);
+    }
+
+    static void KeepHarness(bool keep) {
+        try {
+            if (keep) File.WriteAllText(KeepPath, "yes");
+            else if (File.Exists(KeepPath)) File.Delete(KeepPath);
+        } catch (IOException) {
+        }
+    }
+
+    // Calls AutomationTestHarnessSetup.<method>() and returns what it says; null when it isn't there.
+    static string CallHarness(string method) {
+        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
+            Type type = assembly.GetType("AutomationTestHarnessSetup");
+            if (type == null) continue;
+            MethodInfo info = type.GetMethod(method, BindingFlags.Public | BindingFlags.Static);
+            if (info == null) return null;
+            return (string)info.Invoke(null, null);
+        }
+        return null;
+    }
+
+    // Sets a static property of the SDK's VRCSettings (the control panel's saved settings). Found by name, as its
+    // namespace isn't public API.
+    static bool SetSdkSetting(string name, object value) {
+        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
+            if (!assembly.GetName().Name.StartsWith("VRCSDKBase-Editor")) continue;
+            foreach (Type type in assembly.GetTypes()) {
+                if (type.Name != "VRCSettings") continue;
+                PropertyInfo property = type.GetProperty(name, BindingFlags.Public | BindingFlags.Static);
+                if (property == null || !property.CanWrite) return false;
+                property.SetValue(null, value);
+                return true;
+            }
+        }
+        return false;
     }
 
     static void BeginSdk(string verb) {

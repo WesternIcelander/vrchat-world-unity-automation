@@ -114,3 +114,4 @@ if (Test-Path $settings) {
     Copy-Item (Join-Path $skill "templates\TestingAutomation.md") $settings
     Write-Output "TestingAutomation.md: created from the template; fill it in"
 }
+exit 0 # (a git call outside a repository would otherwise leave its exit code)

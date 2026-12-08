@@ -1,13 +1,13 @@
 ---
 name: vrchat-world-unity-automation
-description: Drive the open Unity editor and VRChat clients from the shell for a VRChat world project, so tests run with nobody at the computer. Use in any project with a TestingAutomation.md in its root, and whenever work there needs Play Mode tests (including a plan step's verification), compiling after code changes, editor menu items, a VRChat world upload, or launching, listing or closing VRChat clients for several-client checks; also when setting up testing automation in a Unity project.
+description: Drive the open Unity editor and VRChat clients from the shell for a VRChat world project, so tests run with nobody at the computer. Use in any project with a TestingAutomation.md in its root, and whenever work there needs Play Mode tests (including a plan step's verification), compiling after code changes, editor menu items, a VRChat world upload or local Build & Test, launching, listing or closing VRChat clients for several-client checks, or driving a running client (teleporting the player, sending Udon events, reading its position) through the test harness; also when setting up testing automation in a Unity project.
 ---
 
 # VRChat world Unity automation
 
 Everything lives in this skill's folder (`$HOME\.claude\skills\vrchat-world-unity-automation\`, "the skill folder" below). A project gets only these:
 
-- `Assets/VRChatWorldUnityAutomation/` (and its `.meta`): the editor trigger, editor-only with its own assembly definition, copied from the skill's `unity/` by `install.ps1`. Not an embedded package: registering one rewrites `Packages/packages-lock.json`, which projects commit.
+- `Assets/VRChatWorldUnityAutomation/` (and its `.meta`): the editor trigger, editor-only with its own assembly definition, and the test harness (an Udon# behaviour, its program asset, made on first load, and its editor script, which strip it from every build but test builds), copied from the skill's `unity/` by `install.ps1`. Not an embedded package: registering one rewrites `Packages/packages-lock.json`, which projects commit.
 - `TestingAutomation.md`: that project's settings (test texts, test instance, reminders). **Read it before any testing work in the project**, and follow its reminders.
 
 **Before any testing work in a project, run `install.ps1` there** (no `-SettingsIgnore` needed once the project is set up). It does nothing when the project's trigger is current. When the skill has a newer one, it copies it in: then run `trigger.ps1 -Project <path> refresh` so the running trigger compiles its replacement (Unity itself doesn't import new files while its window lacks focus).
@@ -46,7 +46,8 @@ Writing the files by hand instead? Then mind these three things, which have each
 - `stop`: leave Play Mode.
 - `platform [windows|android|ios]`: switch the build platform, which is what `upload` builds for (`android` is Quest and Android phones; `pc` and `quest` work too). Without an argument it says which is active. The switch reimports the project for that platform (minutes the first time, seconds once Unity's Library has it cached) and needs that platform's build support module in Unity. Switch back to `windows` when the run is done, so the next PC upload, Play Mode run and the developer's own work are on PC again. Ask before switching as for a production run, since it changes the open editor's platform under the developer.
 - `login`: check that the VRChat SDK is signed in, logging in from its saved credentials (the panel otherwise only logs in when drawn, which it isn't with Unity in the background). Signed out, it says so and shows the developer a Windows notification. `upload` runs the same check first. Run `login` at the start of a run that will upload later, to find out while the developer can still be asked.
-- `upload`: build the open scene for the active platform and upload it as a new version of its world (its `PipelineManager` world ID), through the VRChat SDK's builder API. The project's build callbacks still run and can cancel it. It saves the scene as the SDK normalizes it (e.g. `AutoHold` on pickups): treat that as a Unity-generated change. To publish for several platforms, upload once per platform: `upload`, `platform android`, `upload`, `platform windows`.
+- `upload [harness]`: build the open scene for the active platform and upload it as a new version of its world (its `PipelineManager` world ID), through the VRChat SDK's builder API. The project's build callbacks still run and can cancel it. It saves the scene as the SDK normalizes it (e.g. `AutoHold` on pickups): treat that as a Unity-generated change. To publish for several platforms, upload once per platform: `upload`, `platform android`, `upload`, `platform windows`. With `harness`, the test harness is built in (a test upload to a test world, see "Test harness"); never for a release.
+- `buildtest [<clients>] [vr] [harness]`: build the open scene and start local test clients on it, as the control panel's Build & Test does: no upload, no world ID needed. `<clients>` is 0 to 8 (default 1; 0 only builds), on desktop unless `vr`. It sets the panel's own "Number of Clients" and "Force Non-VR", which stay set. **The SDK starts them as profiles 0, 1, 2…**, whatever `developer.md` says, so check `clients` first: a second client on an account the developer is using is theirs to allow (ask). With `harness`, the test harness is built in. Starting clients is a production run (ask as for one).
 
 **Waiting for a command's outcome.** Each command logs `> <command>`, then ends with one of these lines, after the time prefix. `trigger.ps1` matches them for you. Any other line means the command is still running, or that a dialog stopped the queue (below):
 
@@ -61,9 +62,10 @@ Writing the files by hand instead? Then mind these three things, which have each
 | `platform` | `platform: is <name>` (no argument), `platform: now <name>` (after `platform: switching to …`, or `(already)`) | `platform: unknown platform …`, `platform: this Unity has no <name> build support …`, `platform: switching to <name> failed …`, `platform: still <name> after waiting …` |
 | `login` | `login: logged in as <name>` | `login: the SDK isn't logged in (signed out) …`, `login failed: …`, `login: needs the VRChat Worlds SDK …`, `login: interrupted by a domain reload` |
 | `upload` | `upload: done` (after `upload: logged in as …` and `upload: building and uploading … for <platform>`) | `upload failed: <exception>: <message>`, `upload: needs the VRChat Worlds SDK …`, `upload: the scene has no world ID yet …`, `upload: the SDK isn't logged in (signed out) …`, `upload: the control panel has no world builder`, `upload: interrupted by a domain reload`; not outcomes: `upload: waiting for the developer to accept VRChat's "Copyright ownership agreement" …`, `upload: AcceptCopyright is set up: …`, `upload: accepted VRChat's "Copyright ownership agreement" …` |
+| `buildtest` | `buildtest: done` (after `buildtest: building …`) | `buildtest failed: <exception>: <message>`, `buildtest: unknown argument …`, `buildtest: the scene can't be built: …`, `buildtest: can't add the test harness: …`, `buildtest: the SDK isn't logged in (signed out) …`; not outcomes: `buildtest: test harness …` |
 | anything else | | `unknown command: <command>` |
 
-So a wait on an upload stops on `upload: done`, `upload failed`, or any other `upload:` line except those that aren't outcomes. An upload takes a minute or so.
+So a wait on an upload stops on `upload: done`, `upload failed`, or any other `upload:` line except those that aren't outcomes (`upload: test harness …` isn't one either). An upload takes a minute or so.
 
 **Signed out.** When `login` or `upload` logs `the SDK isn't logged in (signed out)`, the developer has been shown a Windows notification, which only reaches them at the computer. Also tell them yourself with the **PushNotification** tool (it reaches their phone when they're away), e.g. "VRChat SDK signed out in <project>: sign in on the SDK control panel to continue the upload", and stop the production run until they say they've signed in. `notify.ps1 -Title <t> -Message <m>` in the skill folder shows the same kind of Windows notification for anything else that needs them at the computer.
 
@@ -97,6 +99,43 @@ To avoid the Reload prompt, `save` before rewriting the open scene on disk, so i
 Client logs: `%USERPROFILE%\AppData\LocalLow\VRChat\VRChat\output_log_*.txt`, one per client. Wait for `User Authenticated` and `Joining wrld_…`, then for the project's done texts.
 
 An instance that's still open can keep the world version it opened with: after an upload, close every client first, and check from the client logs that the new version loaded.
+
+## Test harness (driving clients)
+
+A world built with `buildtest … harness` or `upload harness` has an `AutomationTestHarness` object that lets the shell drive each client: teleport the player, send Udon events, set variables, and read where the player is. It works on desktop and in VR, with the client in the background, and on several clients at once.
+
+**How it works.** Each client long-polls `harness.ps1 serve` on this computer at `http://127.0.0.1:<port>/poll/<account index>` (string loading, one download every 5 s at most; a held poll answers within a second of a command being sent), runs the commands it gets, and logs each outcome to its output log, where `harness.ps1 send` reads it. It also logs a status line every second. It needs **"Allow Untrusted URLs"** on in the client (VRChat's Comfort & Safety settings; it's in the registry for the Windows user, so every profile shares it). Local test worlds also log an `Error` line ("You are playing an untrusted URL…") for each poll: not a test failure.
+
+**It's in the scene only during a test build:** the trigger adds it, saves, builds, removes it and saves again, so the scene on disk ends as it was. Every other build strips it (even an upload from the control panel), so a release never ships it. `Tools/VRChat World Unity Automation/Add Test Harness` (and Remove) put it in by hand, e.g. to look at it; remove it before committing the scene.
+
+**Settings:** `TestingAutomation.md`'s "Test harness" section: **Port** (`harness.ps1 port -Project <path>` picks a free one), **Accounts** (VRChat display names, exactly, in backticks: a client polls only when its player is in the list; index 0 is the first) and optional **Targets** (hierarchy paths, `#0`, `#1`… in commands; found in the editor, so inactive objects work too). After changing them, rebuild.
+
+**Running it:**
+
+```
+$h = "$HOME\.claude\skills\vrchat-world-unity-automation\harness.ps1"
+& $h serve -Project <path>                       # in the background (run_in_background); stops after -Minutes 240
+& $h send -Project <path> -Account 0 "teleport 0 1 5 180" "event OpenDoor World/Door" "status"
+& $h status -Project <path> -Account 1           # the client's latest status line
+```
+
+`send` queues the commands, waits for each outcome in the newest client log where the harness polls as that account, and prints `done <id>[: detail]` or `failed <id>: <reason>`. Exit **0** all done, **1** one failed, **2** one had no outcome in `-TimeoutSeconds` (default 60), **4** it couldn't send (no server, or no client polling as the account yet: wait for `[TestHarness] polling as <name>` in the client log).
+
+Commands (a target is `#<n>` or the hierarchy path of an **active** object, and comes last so paths can hold spaces; values can't hold spaces, write `%20`):
+
+| Command | Does |
+|---|---|
+| `teleport <x> <y> <z> [<yaw>]` | `TeleportTo` the position, facing yaw degrees |
+| `event <name> <target>` | `SendCustomEvent` on every UdonBehaviour of the target (local only) |
+| `netevent <All\|Owner> <name> <target>` | `SendCustomNetworkEvent` on each |
+| `interact <target>` | its `_interact` event, as clicking it |
+| `set <variable> <int\|float\|bool\|string> <value> <target>` | `SetProgramVariable` on each |
+| `owner <target>` | make the local player its owner |
+| `active <true\|false> <target>` | `SetActive` (to reactivate it later, give it as a Target) |
+| `status` | log the status line now |
+| `say <text>` | log `[TestHarness] says <text>`, a marker in the log |
+
+Status line: `[TestHarness] status pos=<x>,<y>,<z> yaw=<deg> head=<x>,<y>,<z> eye=<m> vr=<True|False>`. Calling events directly skips VRChat's own input handling (raycasts, pickup, UI): use it to set up and check state, not to prove a button can be clicked.
 
 ## The developer
 

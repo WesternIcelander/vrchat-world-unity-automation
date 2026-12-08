@@ -34,7 +34,10 @@ function Read-Log($path) {
     $arg = Select-String -Path $path -Pattern 'Arg: --profile=(\d+)' | Select-Object -First 1
     if ($arg) { $profileNumber = [int]$arg.Matches[0].Groups[1].Value }
     $account = "(not logged in yet)"
-    $auth = Select-String -Path $path -Pattern 'User Authenticated: (.+) \(usr_' | Select-Object -First 1
+    # Older clients log "User Authenticated: <name> (usr_…)"; current ones "[Authentication - …] Preforming post login
+    # checks for <name> (usr_…)" (VRChat's spelling).
+    $auth = Select-String -Path $path -Pattern 'User Authenticated: (.+) \(usr_', 'post login checks for (.+) \(usr_' |
+        Select-Object -First 1
     if ($auth) { $account = $auth.Matches[0].Groups[1].Value }
     [pscustomobject]@{ Profile = $profileNumber; Account = $account }
 }
