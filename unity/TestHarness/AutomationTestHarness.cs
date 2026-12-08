@@ -23,8 +23,10 @@ using VRC.Udon.Common.Interfaces;
 //   active <true|false> <target>                          SetActive
 //   status                                                log the status line now
 //   say <text>                                            log the text (a marker)
+// Network check: "netevent All HarnessPing AutomationTestHarness" makes every client's harness log "received HarnessPing".
 // Logs "[TestHarness] done <id>[: <detail>]" or "[TestHarness] failed <id>: <reason>" for each command.
-[UdonBehaviourSyncMode(BehaviourSyncMode.None)]
+// NoVariableSync (not None) so it can receive network events: HarnessPing.
+[UdonBehaviourSyncMode(BehaviourSyncMode.NoVariableSync)]
 public class AutomationTestHarness : UdonSharpBehaviour {
     public string[] accounts;
     public VRCUrl[] pollUrls;
@@ -51,6 +53,12 @@ public class AutomationTestHarness : UdonSharpBehaviour {
             SendCustomEventDelayedSeconds(nameof(_Poll), 1);
         }
         SendCustomEventDelayedSeconds(nameof(_Status), StatusSeconds);
+    }
+
+    // A network event every client's harness logs, to check networking: "netevent All HarnessPing AutomationTestHarness"
+    // from one client, then look for "received HarnessPing" in the others' logs.
+    public void HarnessPing() {
+        Debug.Log(Prefix + "received HarnessPing");
     }
 
     public void _Status() {

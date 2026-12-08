@@ -98,7 +98,7 @@ To avoid the Reload prompt, `save` before rewriting the open scene on disk, so i
 
 Client logs: `%USERPROFILE%\AppData\LocalLow\VRChat\VRChat\output_log_*.txt`, one per client. Wait for `User Authenticated` and `Joining wrld_…`, then for the project's done texts.
 
-An instance that's still open can keep the world version it opened with: after an upload, close every client first, and check from the client logs that the new version loaded.
+An instance that's still open can keep the world version it opened with: after an upload, close every client first, and check from the client logs that the new version loaded. An instance that has been open through several uploads can also refuse new clients with `Failed to join instance … due to 'That instance is using an outdated version of VRChat…'` (the client then goes to its home world), even when every client runs the same build (`VRChat Build:` in the log): use a fresh instance (a group instance needs the developer to open it, unless an account you launch may create one).
 
 ## Test harness (driving clients)
 
@@ -119,6 +119,8 @@ $h = "$HOME\.claude\skills\vrchat-world-unity-automation\harness.ps1"
 & $h status -Project <path> -Account 1           # the client's latest status line
 ```
 
+A client starts polling about 25–35 s after `vrchat-clients.ps1 start`. Sends to different accounts can run at the same time (each has its own queue), by index or by name.
+
 `send` queues the commands, waits for each outcome in the newest client log where the harness polls as that account, and prints `done <id>[: detail]` or `failed <id>: <reason>`. Exit **0** all done, **1** one failed, **2** one had no outcome in `-TimeoutSeconds` (default 60), **4** it couldn't send (no server, or no client polling as the account yet: wait for `[TestHarness] polling as <name>` in the client log).
 
 Commands (a target is `#<n>` or the hierarchy path of an **active** object, and comes last so paths can hold spaces; values can't hold spaces, write `%20`):
@@ -135,7 +137,7 @@ Commands (a target is `#<n>` or the hierarchy path of an **active** object, and 
 | `status` | log the status line now |
 | `say <text>` | log `[TestHarness] says <text>`, a marker in the log |
 
-Status line: `[TestHarness] status pos=<x>,<y>,<z> yaw=<deg> head=<x>,<y>,<z> eye=<m> vr=<True|False>`. Calling events directly skips VRChat's own input handling (raycasts, pickup, UI): use it to set up and check state, not to prove a button can be clicked.
+Status line: `[TestHarness] status pos=<x>,<y>,<z> yaw=<deg> head=<x>,<y>,<z> eye=<m> vr=<True|False>`. To check networking between clients, `netevent All HarnessPing AutomationTestHarness` from one makes every client's harness log `[TestHarness] received HarnessPing`. Calling events directly skips VRChat's own input handling (raycasts, pickup, UI): use it to set up and check state, not to prove a button can be clicked.
 
 ## The developer
 
