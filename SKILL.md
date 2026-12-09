@@ -1,6 +1,6 @@
 ---
 name: vrchat-world-unity-automation
-description: Drive the open Unity editor and VRChat clients from the shell for a VRChat world project, so tests run with nobody at the computer. Use in any project with a TestingAutomation.md in its root, and whenever work there needs Play Mode tests (including a plan step's verification), compiling after code changes, editor menu items, a VRChat world upload or local Build & Test, launching, listing or closing VRChat clients for several-client checks, or driving a running client (teleporting the player, sending Udon events, reading its position) through the test harness; also when setting up testing automation in a Unity project.
+description: Drive the open Unity editor and VRChat clients from the shell for a VRChat world project, so tests run with nobody at the computer. Use in any project with a TestingAutomation.md in its root, and whenever work there needs Play Mode tests (including a plan step's verification), compiling after code changes, editor menu items, a VRChat world upload or local Build & Test, launching, listing or closing VRChat clients for several-client checks, or driving a running client: through the test harness (teleporting the player, sending Udon events, reading its position), OSC input, simulated keyboard and mouse, screenshots of its window, or in VR mode with a simulated headset and controllers (looking around, grabbing pickups) with no headset worn; also when setting up testing automation in a Unity project.
 ---
 
 # VRChat world Unity automation
@@ -89,6 +89,18 @@ To avoid the Reload prompt, `save` before rewriting the open scene on disk, so i
 
 ## VRChat clients (production)
 
+**Which way to drive a client**, from the first choice to the last resort:
+
+| Need | Use | Notes |
+|---|---|---|
+| Put the player somewhere, set up or check Udon state, read position, head, eye height, VR or not | test harness (`harness.ps1`, below) | Background, several clients at once, exact; skips VRChat's input handling, so it doesn't prove a button can be clicked |
+| Walk, turn, jump, use or grab with VRChat's own input, chatbox | OSC (`vrchat-clients.ps1 osc`) | Background, desktop or VR; no looking up or down; only clients this script started |
+| See what a client shows | `vrchat-clients.ps1 screenshot` (desktop window), `vr-headset.ps1 ctl screenshot` (headset view) | Read the PNG |
+| Look up or down, VRChat's menus, keys, clicks at a point | simulated keyboard and mouse (`vrchat-clients.ps1 input`) | Takes the foreground for a moment; unlocked session only; desktop clients |
+| VR-only behaviour: hands, pickups held in VR, head tracking, `IsUserInVR` | VR mode with ASVR (`vr-headset.ps1`, below) | One VR client at a time; ask before `on` (the real headset stops working until `off`) |
+
+Usually: the harness puts the player in place and checks the result, and the input that matters to the test goes through OSC, keyboard and mouse, or the simulated controllers.
+
 `vrchat-clients.ps1` in the skill folder (PowerShell):
 
 - `start -Profiles 0,2 -Url "<instance URL>" [-VrProfiles 0]`: launch each profile through VRChat's `launch.exe`, desktop (`--no-vr`) unless in `-VrProfiles`, a few seconds apart. The script assumes the default Steam install; pass `-Launcher <path to launch.exe>` for another (the path can be set in `developer.md`).
@@ -167,8 +179,8 @@ Status line: `[TestHarness] status pos=<x>,<y>,<z> yaw=<deg> head=<x>,<y>,<z> ey
 Defaults, unless `developer.md` says otherwise:
 
 - **Ask before every production run** (`upload`, starting or stopping VRChat clients): use the AskUserQuestion tool with two options, **Do it now** and **Later**. Skip asking only when the request for that run itself says to do it (e.g. "try upload", or "without asking"). Get everything ready first (code, `refresh`, Play Mode tests); on **Later**, stop and say what's ready and what to queue or run.
-- **VR clients:** never plan more clients in VR at once than the developer has headsets (one if `developer.md` doesn't say); the rest run on desktop.
-- **The developer may be away from the computer**, steering the session remotely. Then nothing can need a headset or hands at the PC (no VR client, no by-hand steps, no clicking on Unity): run what can go unattended and list what's left for when they're back. When it's unclear whether they're there and a run would need them, ask first.
+- **VR clients:** never plan more clients in VR at once than the developer has headsets (one if `developer.md` doesn't say); the rest run on desktop. A client on the simulated headset (ASVR) counts as the one VR client: SteamVR has one headset at a time, so it can't run alongside a real one.
+- **The developer may be away from the computer**, steering the session remotely. Then nothing can need a headset or hands at the PC (no VR client on a real headset, no by-hand steps, no clicking on Unity): run what can go unattended and list what's left for when they're back. A VR client on the simulated headset needs nobody at the PC, once the developer has allowed `vr-headset.ps1 on` for the run. When it's unclear whether they're there and a run would need them, ask first.
 - **Before closing clients, check `clients`:** the developer may be using some of them; stop only the profiles you started.
 
 ## Notes

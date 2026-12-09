@@ -13,6 +13,7 @@ Each VRChat profile (`--profile=N`) is logged in to its own account. List them w
 
 - **VR headsets:** e.g. 1 (at most this many clients in VR at once)
 - **VRChat launcher:** only if not the default Steam install, e.g. `D:\SteamLibrary\steamapps\common\VRChat\launch.exe`
+- **Simulated headset:** e.g. ASVR in `%USERPROFILE%\Documents\driver_asvr` (installed through its Config.exe), or none
 
 ## How I work
 

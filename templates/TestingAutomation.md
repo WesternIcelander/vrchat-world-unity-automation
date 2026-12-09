@@ -23,6 +23,14 @@ For `buildtest harness` and `upload harness` builds, driven through `harness.ps1
 - **Accounts:** e.g. `Name 1`, `Name 2` (VRChat display names, exactly; `send -Account 0` is the first)
 - **Targets:** e.g. `World/Door`, `World/Hidden Panel` (optional; `#0`, `#1`… in commands, inactive objects too)
 
+## VR checks
+
+With the simulated headset (`vr-headset.ps1`), one client at a time.
+
+- **Profile in VR:** e.g. 2
+- **What to check in VR:** e.g. "grab `World/Key` with the right hand; the log says `[Key] picked up`"
+- **Where to start:** e.g. `teleport 0 0 -2.5 0`, facing the thing to grab
+
 ## Reminders
 
 Anything else to keep in mind when testing this project.
