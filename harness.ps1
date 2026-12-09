@@ -208,6 +208,12 @@ switch ($Action) {
             Write-Output "no client log has the harness polling as $($who.Name) (is a client with a harness build in the world?)"
             exit 4
         }
+        # The client reads "Allow Untrusted URLs" at startup; without it, its polls of this computer can't load.
+        if (Select-String -Path $log.FullName -Pattern '^\s+Allow untrusted URLs: False' -Quiet) {
+            Write-Output ("$($who.Name)'s client started with VRChat's ""Allow Untrusted URLs"" off, so the harness can't " +
+                "reach the server: turn it on (vrchat-clients.ps1 settings -Enable, after asking) and restart that client")
+            exit 4
+        }
         $from = Get-Length $log.FullName
         New-Item -ItemType Directory -Force $folder | Out-Null
         $ids = @()

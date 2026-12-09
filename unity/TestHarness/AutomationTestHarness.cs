@@ -93,8 +93,10 @@ public class AutomationTestHarness : UdonSharpBehaviour {
     public override void OnStringLoadError(IVRCStringDownload result) {
         // Logged the first time, then once a minute, so a stopped server doesn't flood the log.
         if (errors % 12 == 0) {
-            Debug.Log(Prefix + "can't reach the server (" + result.ErrorCode + " " + result.Error + "); retrying every "
-                + RetrySeconds + " s");
+            // 401 "Not trusted url hit: Access Denied": the client started with "Allow Untrusted URLs" off.
+            string why = result.ErrorCode == 401 ? "; VRChat's \"Allow Untrusted URLs\" is off in this client" : "";
+            Debug.Log(Prefix + "can't reach the server (" + result.ErrorCode + " " + result.Error + why
+                + "); retrying every " + RetrySeconds + " s");
         }
         errors++;
         SendCustomEventDelayedSeconds(nameof(_Poll), RetrySeconds);

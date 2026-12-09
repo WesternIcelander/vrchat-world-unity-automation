@@ -92,7 +92,8 @@ To avoid the Reload prompt, `save` before rewriting the open scene on disk, so i
 `vrchat-clients.ps1` in the skill folder (PowerShell):
 
 - `start -Profiles 0,2 -Url "<instance URL>" [-VrProfiles 0]`: launch each profile through VRChat's `launch.exe`, desktop (`--no-vr`) unless in `-VrProfiles`, a few seconds apart. The script assumes the default Steam install; pass `-Launcher <path to launch.exe>` for another (the path can be set in `developer.md`).
-- `clients`: the running clients (pid, profile, account, log). Easy Anti-Cheat hides VRChat's command line, so the script pairs each process with the log created as it started and reads the profile and account from the log.
+- `settings [-Enable]`: VRChat's OSC and "Allow Untrusted URLs" settings (DWORDs in `HKCU\Software\VRChat\VRChat`, global: every profile and account shares them). `-Enable` turns both on: **ask the developer first** (they're the developer's client settings), unless their request for the run says so. Each client reads them when it starts and may write its own value back when it closes, so set them before starting clients. `start` warns when one is off.
+- `clients`: the running clients (pid, profile, account, `urls` = whether it started with "Allow Untrusted URLs" on, log). Easy Anti-Cheat hides VRChat's command line, so the script pairs each process with the log created as it started and reads the profile and account from the log.
 - `stop [-Profiles …]`: close them (`taskkill`, forced after 15 s). Without `-Profiles` it closes every client, the developer's own included: name the profiles you started.
 - `logs [-Minutes 30]`: recent output logs with their profile and account.
 
@@ -104,7 +105,7 @@ An instance that's still open can keep the world version it opened with: after a
 
 A world built with `buildtest … harness` or `upload harness` has an `AutomationTestHarness` object that lets the shell drive each client: teleport the player, send Udon events, set variables, and read where the player is. It works on desktop and in VR, with the client in the background, and on several clients at once.
 
-**How it works.** Each client long-polls `harness.ps1 serve` on this computer at `http://127.0.0.1:<port>/poll/<account index>` (string loading, one download every 5 s at most; a held poll answers within a second of a command being sent), runs the commands it gets, and logs each outcome to its output log, where `harness.ps1 send` reads it. It also logs a status line every second. It needs **"Allow Untrusted URLs"** on in the client (VRChat's Comfort & Safety settings; it's in the registry for the Windows user, so every profile shares it). Local test worlds also log an `Error` line ("You are playing an untrusted URL…") for each poll: not a test failure.
+**How it works.** Each client long-polls `harness.ps1 serve` on this computer at `http://127.0.0.1:<port>/poll/<account index>` (string loading, one download every 5 s at most; a held poll answers within a second of a command being sent), runs the commands it gets, and logs each outcome to its output log, where `harness.ps1 send` reads it. It also logs a status line every second. It needs **"Allow Untrusted URLs"** on in the client when it starts (`vrchat-clients.ps1 settings`; `clients` shows it per client as `urls`). Without it every poll fails with `401 Not trusted url hit: Access Denied` (the harness logs that the setting is off), and `send` exits 4 saying so. Local test worlds also log an `Error` line ("You are playing an untrusted URL…") for each poll: not a test failure.
 
 **It's in the scene only during a test build:** the trigger adds it, saves, builds, removes it and saves again, so the scene on disk ends as it was. Every other build strips it (even an upload from the control panel), so a release never ships it. `Tools/VRChat World Unity Automation/Add Test Harness` (and Remove) put it in by hand, e.g. to look at it; remove it before committing the scene.
 
@@ -121,7 +122,7 @@ $h = "$HOME\.claude\skills\vrchat-world-unity-automation\harness.ps1"
 
 A client starts polling about 25–35 s after `vrchat-clients.ps1 start`. Sends to different accounts can run at the same time (each has its own queue), by index or by name.
 
-`send` queues the commands, waits for each outcome in the newest client log where the harness polls as that account, and prints `done <id>[: detail]` or `failed <id>: <reason>`. Exit **0** all done, **1** one failed, **2** one had no outcome in `-TimeoutSeconds` (default 60), **4** it couldn't send (no server, or no client polling as the account yet: wait for `[TestHarness] polling as <name>` in the client log).
+`send` queues the commands, waits for each outcome in the newest client log where the harness polls as that account, and prints `done <id>[: detail]` or `failed <id>: <reason>`. Exit **0** all done, **1** one failed, **2** one had no outcome in `-TimeoutSeconds` (default 60), **4** it couldn't send (no server; no client polling as the account yet: wait for `[TestHarness] polling as <name>` in the client log; or that client started with "Allow Untrusted URLs" off).
 
 Commands (a target is `#<n>` or the hierarchy path of an **active** object, and comes last so paths can hold spaces; values can't hold spaces, write `%20`):
 
