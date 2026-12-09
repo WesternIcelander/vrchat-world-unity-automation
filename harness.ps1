@@ -247,7 +247,9 @@ switch ($Action) {
             if ($cut -lt 0) { continue }
             $complete = $buffer.Substring(0, $cut)
             $buffer = $buffer.Substring($cut + 1)
-            foreach ($line in $complete -split "`r?`n") {
+            foreach ($raw in $complete -split "`r?`n") {
+                # The chunk's last line still ends in `r (the cut was at its `n), which "$" in the pattern won't pass.
+                $line = $raw.TrimEnd("`r")
                 if ($line -notmatch '\[TestHarness\] (done|failed) (c[0-9a-f]+)(:.*)?$') { continue }
                 $outcome = $Matches[1]; $id = $Matches[2]
                 if (-not $pending.Contains($id)) { continue }

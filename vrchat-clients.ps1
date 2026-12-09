@@ -8,6 +8,7 @@
 #   & $script logs [-Minutes 30]       # each recent output log, its profile and account
 #   & $script settings [-Enable]       # VRChat's OSC and "Allow Untrusted URLs" settings; -Enable turns both on
 #   & $script osc -Profiles 2 -Address /input/MoveForward -Value 1 [-HoldSeconds 1]   # OSC input to a client
+#   & $script screenshot -Profiles 2 [-OutFolder <folder>]   # a PNG of each client's window, even behind others
 #
 # The settings are global (every profile and account), in HKCU\Software\VRChat\VRChat. Each client reads them when it
 # starts (its log says "Allow untrusted URLs:", shown by `clients` as urls; its "OSC enabled:" line didn't match
@@ -23,7 +24,7 @@
 # Clients start on desktop (--no-vr) unless their profile is in -VrProfiles. Stopping asks each client to close
 # (taskkill without /F) and forces it after -WaitSeconds.
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "stop", "clients", "logs", "settings", "osc")][string]$Action,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "stop", "clients", "logs", "settings", "osc", "screenshot")][string]$Action,
     [string[]]$Profiles = @(),
     [string[]]$VrProfiles = @(),
     [string]$Url = "",
@@ -34,8 +35,54 @@ param(
     [switch]$Enable,
     [string]$Address = "",
     [string]$Value = "",
-    [double]$HoldSeconds = 0
+    [double]$HoldSeconds = 0,
+    [string]$OutFolder = "$env:TEMP\vrchat-world-unity-automation\screenshots"
 )
+
+# Window capture: PrintWindow with PW_RENDERFULLCONTENT asks DWM for the window's own content, so a DirectX window
+# behind others still comes out (a minimised one doesn't: it has nothing drawn).
+function Initialize-WindowCapture {
+    if ("VrcWindowCapture" -as [type]) { return }
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+public static class VrcWindowCapture {
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    // Saves the window as a PNG; returns the share of sampled pixels that aren't black (0 means a blank capture).
+    public static double Save(IntPtr hWnd, string path) {
+        // Without this, on a scaled display GetWindowRect gives the size in scaled units, and the bitmap only holds
+        // the window's top-left part.
+        SetProcessDPIAware();
+        RECT r;
+        if (!GetWindowRect(hWnd, out r)) throw new InvalidOperationException("no window rectangle");
+        int width = r.Right - r.Left, height = r.Bottom - r.Top;
+        if (width <= 0 || height <= 0) throw new InvalidOperationException("the window has no size");
+        using (Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb)) {
+            using (Graphics g = Graphics.FromImage(bitmap)) {
+                IntPtr hdc = g.GetHdc();
+                try { if (!PrintWindow(hWnd, hdc, 2)) throw new InvalidOperationException("PrintWindow failed"); }
+                finally { g.ReleaseHdc(hdc); }
+            }
+            bitmap.Save(path, ImageFormat.Png);
+            int lit = 0, samples = 0;
+            for (int x = width / 20; x < width; x += Math.Max(1, width / 20))
+                for (int y = height / 20; y < height; y += Math.Max(1, height / 20)) {
+                    Color c = bitmap.GetPixel(x, y);
+                    samples++;
+                    if (c.R + c.G + c.B > 30) lit++;
+                }
+            return samples == 0 ? 0 : (double)lit / samples;
+        }
+    }
+}
+'@
+}
 
 # OSC ports of a client this script started: it listens on the first, and sends to the second.
 function Get-OscPorts([int]$profileNumber) {
@@ -198,6 +245,26 @@ switch ($Action) {
                 Write-Output ("$($_.FullName)`tprofile $($info.Profile)`t$($info.Account)`t" +
                     $_.LastWriteTime.ToString('HH:mm:ss'))
             }
+    }
+    "screenshot" {
+        if ($profileNumbers.Count -eq 0) { throw "screenshot needs -Profiles" }
+        Initialize-WindowCapture
+        New-Item -ItemType Directory -Force $OutFolder | Out-Null
+        $clients = @(Get-Clients)
+        foreach ($p in $profileNumbers) {
+            $client = $clients | Where-Object { $_.Profile -eq $p } | Select-Object -First 1
+            if (-not $client) { Write-Output "profile ${p}: no client running"; continue }
+            $hWnd = (Get-Process -Id $client.Id).MainWindowHandle
+            if ($hWnd -eq [IntPtr]::Zero) { Write-Output "profile ${p}: its window isn't open yet"; continue }
+            if ([VrcWindowCapture]::IsIconic($hWnd)) {
+                Write-Output "profile ${p}: its window is minimised, which can't be captured: restore it first"
+                continue
+            }
+            $path = Join-Path $OutFolder ("profile{0}-{1}.png" -f $p, (Get-Date).ToString("yyyyMMdd-HHmmss"))
+            $lit = [VrcWindowCapture]::Save($hWnd, $path)
+            $note = if ($lit -eq 0) { " (all black: the capture may have failed)" } else { "" }
+            Write-Output "profile ${p}: $path$note"
+        }
     }
     "osc" {
         if ($Address -eq "" -or $profileNumbers.Count -eq 0) { throw "osc needs -Profiles and -Address (and -Value)" }
