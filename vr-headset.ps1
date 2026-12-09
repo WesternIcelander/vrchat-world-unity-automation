@@ -15,6 +15,7 @@
 #   & $vr ctl ctrl left joystick 0 1   # persists until changed
 #   & $vr ctl screenshot <out.png> --wait-new-frame   # the headset's view (left eye)
 #   & $vr ctl status                   # head pose and controller offsets
+#   & $vr dashboard [show]             # hides (or shows) SteamVR's dashboard, which covers the view and takes input
 #
 # Turning it on and off changes the developer's SteamVR setup: ask before "on". While it's on, ASVR claims the
 # headset slot, so the real headset (e.g. through Virtual Desktop) doesn't work in SteamVR: run "off" when done. "off"
@@ -30,7 +31,7 @@
 
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet("status", "on", "off", "ctl")]
+    [ValidateSet("status", "on", "off", "ctl", "dashboard")]
     [string]$Action,
     [string]$AsvrFolder = "$env:USERPROFILE\Documents\driver_asvr",
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -131,13 +132,28 @@ switch ($Action) {
                 Write-Output "note: VRChat is running; a client in VR closes with SteamVR"
             }
             # SteamVR ignores a close request (vrmonitor's window, taskkill without /F, vrmonitor://quitprocess).
-            Get-SteamVrProcesses | Stop-Process -Force
-            $deadline = (Get-Date).AddSeconds(10)
-            while ((Get-SteamVrProcesses).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+            # A helper can start while the rest shuts down: stop again until none is left for a moment.
+            $deadline = (Get-Date).AddSeconds(15)
+            $quiet = 0
+            while ($quiet -lt 3 -and (Get-Date) -lt $deadline) {
+                $left = Get-SteamVrProcesses
+                if ($left.Count -gt 0) { $left | Stop-Process -Force -ErrorAction SilentlyContinue; $quiet = 0 } else { $quiet++ }
+                Start-Sleep -Milliseconds 700
+            }
             Write-Output "stopped SteamVR"
         }
         if (Get-Enabled) { Set-Enabled $false }
         Write-Output "ASVR off: the real headset works in SteamVR again"
+    }
+    "dashboard" {
+        # SteamVR's dashboard can come up over the game (at start, or after the system button); it then takes the
+        # controllers' input and covers the headset view. "dashboard" hides it; "dashboard show" shows it.
+        $vrcmd = Join-Path $steam "steamapps\common\SteamVR\bin\win64\vrcmd.exe"
+        $flag = if ($Rest -contains "show") { "--showdashboard" } else { "--hidedashboard" }
+        $job = Start-Job { param($exe, $arg) & $exe $arg 2>&1 } -ArgumentList $vrcmd, $flag
+        if (-not (Wait-Job $job -Timeout 10)) { Write-Output "vrcmd didn't answer (is SteamVR running?)" }
+        Stop-Job $job; Remove-Job $job -Force
+        Write-Output "dashboard: $(if ($flag -eq '--showdashboard') { 'shown' } else { 'hidden' })"
     }
     "ctl" {
         if (-not (Test-Path $ctl)) { Write-Output "ASVR isn't in $AsvrFolder (pass -AsvrFolder)"; exit 1 }
