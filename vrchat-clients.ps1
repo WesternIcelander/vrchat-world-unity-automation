@@ -377,7 +377,7 @@ switch ($Action) {
         if ($Key -ne "") {
             Add-Type -AssemblyName System.Windows.Forms
             try { $vk = [int][Enum]::Parse([System.Windows.Forms.Keys], $Key, $true) }
-            catch { throw "unknown key $Key (a System.Windows.Forms.Keys name: Escape, Tab, Return, Space, W, F12, …)" }
+            catch { throw "unknown key $Key (a System.Windows.Forms.Keys name: Escape, Tab, Return, Space, W, F12, ...)" }
         }
         Initialize-Input
         $previous = [VrcInput]::GetForegroundWindow()

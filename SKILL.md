@@ -104,6 +104,19 @@ Client logs: `%USERPROFILE%\AppData\LocalLow\VRChat\VRChat\output_log_*.txt`, on
 
 An instance that's still open can keep the world version it opened with: after an upload, close every client first, and check from the client logs that the new version loaded. An instance that has been open through several uploads can also refuse new clients with `Failed to join instance … due to 'That instance is using an outdated version of VRChat…'` (the client then goes to its home world), even when every client runs the same build (`VRChat Build:` in the log): use a fresh instance (a group instance needs the developer to open it, unless an account you launch may create one).
 
+### VR mode with a simulated headset (`vr-headset.ps1`)
+
+For VR-only behaviour (`IsUserInVR`, tracking data, hands, pickups held in VR), a client runs in VR against ASVR ([driver_asvr](https://github.com/keithbradner/driver_asvr)): a simulated SteamVR headset with two controllers, set from the command line. The developer installs it once (unzip to `%USERPROFILE%\Documents\driver_asvr` or pass `-AsvrFolder`, run `Config.exe`, click Install; Uninstall there undoes it). `$vr = "$HOME\.claude\skills\vrchat-world-unity-automation\vr-headset.ps1"`:
+
+- `& $vr status`: installed, registered, on or off, play space, SteamVR running.
+- `& $vr on`: turns the driver on (driver_asvr.enable in `steamvr.vrsettings`; SteamVR must not be running) and makes sure SteamVR has a play space for its tracking universe (2). **Ask the developer first**: while it's on, their real headset doesn't work in SteamVR. Then `vrchat-clients.ps1 start -Profiles 2 -VrProfiles 2 -Url …`, which starts SteamVR.
+- `& $vr off`: stops SteamVR (it ignores close requests; a VR client closes with it, so stop the clients first) and turns the driver off; SteamVR then logs `Not loading driver asvr because it is disabled in settings`. Always run it when done.
+- `& $vr ctl <asvr_ctl command>`: drives the headset while SteamVR runs; meters and degrees, OpenVR axes (+X right, +Y up, −Z forward), poses `x y z qx qy qz qw`; exit 0 ok, 1 refused, 2 SteamVR or the driver not running. `hmd_pose 0 0 0 0 0 0 1` (back to the start), `hmd_translate 0 0 -0.5 [world]` (local by default), `hmd_rotate <yaw> <pitch> [roll]` (positive yaw turns right), `ctrl left|right aim <yaw> <pitch>`, `ctrl left|right offset <pose>` (head-relative), `ctrl left|right button trigger|grip|a|b|x|y|system press|release|click`, `ctrl left|right trigger <0..1>`, `ctrl left|right joystick <x> <y>` (stays until changed), `screenshot <out.png> --wait-new-frame` (the headset view, left eye; read it), `status`.
+
+Measured: the harness status line says `vr=True`; the head starts at the avatar's eye height, and `head=` follows the simulated headset (moves scaled by eye height / 1.73, VRChat fitting the 1.73 m play space to the avatar), `yaw=` follows `hmd_rotate`. The controllers show as the avatar's hands, held out in front of the head.
+
+Without a play space for the headset's universe SteamVR opens Room Setup when it starts, and sends VRChat a Quit event (`Sending Quit event to process … VRChat` in `Steam\logs\vrserver.txt`; the client's log ends with `HandleApplicationQuit`): `on` adds one. SteamVR's own null driver (`driver_null`) isn't a substitute: VRChat runs in VR with it, but keeps the head on the floor whatever the play space says, and it can't move.
+
 ## Test harness (driving clients)
 
 A world built with `buildtest … harness` or `upload harness` has an `AutomationTestHarness` object that lets the shell drive each client: teleport the player, send Udon events, set variables, and read where the player is. It works on desktop and in VR, with the client in the background, and on several clients at once.
