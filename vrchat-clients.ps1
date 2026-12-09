@@ -9,6 +9,15 @@
 #   & $script settings [-Enable]       # VRChat's OSC and "Allow Untrusted URLs" settings; -Enable turns both on
 #   & $script osc -Profiles 2 -Address /input/MoveForward -Value 1 [-HoldSeconds 1]   # OSC input to a client
 #   & $script screenshot -Profiles 2 [-OutFolder <folder>]   # a PNG of each client's window, even behind others
+#   & $script input -Profiles 2 [-MouseMove "dx,dy"] [-Key Escape [-HoldSeconds 0.1]] [-ClickAt "x,y"] [-Click left]
+#             [-Text "hello"] [-KeepFocus]   # simulated keyboard and mouse: brings that client's window to the front
+#
+# input needs the window in front (Windows only sends simulated input there) and an unlocked session: it brings the
+# client's window forward, sends the input in that order (mouse move, key, click, text), then puts the previous window
+# back in front unless -KeepFocus. One client per call. -MouseMove is relative (looking around; mouse counts, not
+# pixels); -ClickAt is a point in that client's screenshot (window pixels), where the mouse cursor moves before the
+# click (for menus, where VRChat shows a cursor); -Key is a key name (Escape, Tab, Return, Space, W, F12, …), sent as a
+# scan code, held -HoldSeconds; -Text types Unicode text.
 #
 # The settings are global (every profile and account), in HKCU\Software\VRChat\VRChat. Each client reads them when it
 # starts (its log says "Allow untrusted URLs:", shown by `clients` as urls; its "OSC enabled:" line didn't match
@@ -24,7 +33,7 @@
 # Clients start on desktop (--no-vr) unless their profile is in -VrProfiles. Stopping asks each client to close
 # (taskkill without /F) and forces it after -WaitSeconds.
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "stop", "clients", "logs", "settings", "osc", "screenshot")][string]$Action,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "stop", "clients", "logs", "settings", "osc", "screenshot", "input")][string]$Action,
     [string[]]$Profiles = @(),
     [string[]]$VrProfiles = @(),
     [string]$Url = "",
@@ -36,8 +45,119 @@ param(
     [string]$Address = "",
     [string]$Value = "",
     [double]$HoldSeconds = 0,
-    [string]$OutFolder = "$env:TEMP\vrchat-world-unity-automation\screenshots"
+    [string]$OutFolder = "$env:TEMP\vrchat-world-unity-automation\screenshots",
+    [string]$MouseMove = "",
+    [string]$Key = "",
+    [string]$ClickAt = "",
+    [ValidateSet("", "left", "right")][string]$Click = "",
+    [string]$Text = "",
+    [switch]$KeepFocus
 )
+
+# Simulated input through SendInput, which Windows delivers to the foreground window only.
+function Initialize-Input {
+    if ("VrcInput" -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class VrcInput {
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION u; }
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+    static void Send(INPUT input) { SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))); }
+
+    // Brings the window to the front. Windows lets a background process do that only in some cases, so this joins
+    // the foreground window's input thread for the call. True when it worked.
+    public static bool Focus(IntPtr h) {
+        SetProcessDPIAware();
+        if (IsIconic(h)) ShowWindow(h, 9);
+        IntPtr front = GetForegroundWindow();
+        if (front == h) return true;
+        uint mine = GetCurrentThreadId(), theirs = GetWindowThreadProcessId(front, IntPtr.Zero);
+        bool attached = theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, true);
+        try {
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+        } finally {
+            if (attached) AttachThreadInput(mine, theirs, false);
+        }
+        for (int i = 0; i < 20 && GetForegroundWindow() != h; i++) Thread.Sleep(50);
+        if (GetForegroundWindow() == h) return true;
+        // Windows also lets the process that sent the last input change the foreground: tap Alt, then try again.
+        foreach (bool down in new[] { true, false }) {
+            INPUT alt = new INPUT { type = 1 };
+            alt.u.ki = new KEYBDINPUT { wVk = 0x12, dwFlags = down ? 0u : 0x0002u };
+            Send(alt);
+        }
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        for (int i = 0; i < 20 && GetForegroundWindow() != h; i++) Thread.Sleep(50);
+        return GetForegroundWindow() == h;
+    }
+
+    public static void MoveMouse(int dx, int dy) {
+        INPUT i = new INPUT { type = 0 };
+        i.u.mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = 0x0001 }; // MOUSEEVENTF_MOVE, relative
+        Send(i);
+    }
+
+    public static void CursorTo(int x, int y) { SetProcessDPIAware(); SetCursorPos(x, y); }
+
+    public static void Button(bool right, bool down) {
+        INPUT i = new INPUT { type = 0 };
+        uint flag = right ? (down ? 0x0008u : 0x0010u) : (down ? 0x0002u : 0x0004u);
+        i.u.mi = new MOUSEINPUT { dwFlags = flag };
+        Send(i);
+    }
+
+    // A key by virtual-key code, sent as its scan code (games read those), extended for arrows and the like.
+    public static void Key(ushort vk, bool down) {
+        ushort scan = (ushort)MapVirtualKey(vk, 0);
+        uint flags = 0x0008; // KEYEVENTF_SCANCODE
+        if ((vk >= 0x21 && vk <= 0x2E) || vk == 0x5B || vk == 0x5C) flags |= 0x0001; // extended
+        if (!down) flags |= 0x0002; // KEYEVENTF_KEYUP
+        INPUT i = new INPUT { type = 1 };
+        i.u.ki = new KEYBDINPUT { wVk = 0, wScan = scan, dwFlags = flags };
+        Send(i);
+    }
+
+    public static void Type(string text) {
+        foreach (char c in text) {
+            foreach (bool down in new[] { true, false }) {
+                INPUT i = new INPUT { type = 1 };
+                i.u.ki = new KEYBDINPUT { wScan = c, dwFlags = 0x0004u | (down ? 0u : 0x0002u) }; // KEYEVENTF_UNICODE
+                Send(i);
+            }
+            Thread.Sleep(20);
+        }
+    }
+
+    public static void Restore(IntPtr h) {
+        if (h == IntPtr.Zero) return;
+        uint mine = GetCurrentThreadId(), theirs = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+        bool attached = theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, true);
+        try { SetForegroundWindow(h); } finally { if (attached) AttachThreadInput(mine, theirs, false); }
+    }
+}
+'@
+}
 
 # Window capture: PrintWindow with PW_RENDERFULLCONTENT asks DWM for the window's own content, so a DirectX window
 # behind others still comes out (a minimised one doesn't: it has nothing drawn).
@@ -245,6 +365,66 @@ switch ($Action) {
                 Write-Output ("$($_.FullName)`tprofile $($info.Profile)`t$($info.Account)`t" +
                     $_.LastWriteTime.ToString('HH:mm:ss'))
             }
+    }
+    "input" {
+        if ($profileNumbers.Count -ne 1) { throw "input needs one profile (-Profiles 2): it brings that window forward" }
+        $p = $profileNumbers[0]
+        $client = @(Get-Clients) | Where-Object { $_.Profile -eq $p } | Select-Object -First 1
+        if (-not $client) { Write-Output "profile ${p}: no client running"; exit 1 }
+        $hWnd = (Get-Process -Id $client.Id).MainWindowHandle
+        if ($hWnd -eq [IntPtr]::Zero) { Write-Output "profile ${p}: its window isn't open yet"; exit 1 }
+        $vk = 0
+        if ($Key -ne "") {
+            Add-Type -AssemblyName System.Windows.Forms
+            try { $vk = [int][Enum]::Parse([System.Windows.Forms.Keys], $Key, $true) }
+            catch { throw "unknown key $Key (a System.Windows.Forms.Keys name: Escape, Tab, Return, Space, W, F12, …)" }
+        }
+        Initialize-Input
+        $previous = [VrcInput]::GetForegroundWindow()
+        if (-not [VrcInput]::Focus($hWnd)) {
+            Write-Output "profile ${p}: couldn't bring its window to the front (is the session locked?); nothing sent"
+            exit 1
+        }
+        try {
+            Start-Sleep -Milliseconds 300 # the client notices it has focus
+            if ($MouseMove -ne "") {
+                $d = $MouseMove -split ','
+                # Large moves in steps, as a real mouse sends them.
+                $steps = [Math]::Max(1, [Math]::Ceiling([Math]::Max([Math]::Abs([int]$d[0]), [Math]::Abs([int]$d[1])) / 50))
+                for ($i = 0; $i -lt $steps; $i++) {
+                    [VrcInput]::MoveMouse([int]([int]$d[0] / $steps), [int]([int]$d[1] / $steps))
+                    Start-Sleep -Milliseconds 10
+                }
+                Write-Output "profile ${p}: moved the mouse by $MouseMove"
+            }
+            if ($vk -ne 0) {
+                [VrcInput]::Key([uint16]$vk, $true)
+                Start-Sleep -Milliseconds ([int]([Math]::Max(0.05, $HoldSeconds) * 1000))
+                [VrcInput]::Key([uint16]$vk, $false)
+                Write-Output "profile ${p}: pressed $Key"
+            }
+            if ($ClickAt -ne "") {
+                $xy = $ClickAt -split ','
+                $rect = New-Object VrcInput+RECT
+                [void][VrcInput]::GetWindowRect($hWnd, [ref]$rect)
+                [VrcInput]::CursorTo($rect.Left + [int]$xy[0], $rect.Top + [int]$xy[1])
+                Start-Sleep -Milliseconds 100
+                if ($Click -eq "") { $Click = "left" }
+            }
+            if ($Click -ne "") {
+                [VrcInput]::Button($Click -eq "right", $true)
+                Start-Sleep -Milliseconds 80
+                [VrcInput]::Button($Click -eq "right", $false)
+                Write-Output "profile ${p}: $Click click$(if ($ClickAt -ne '') { " at $ClickAt" })"
+            }
+            if ($Text -ne "") {
+                [VrcInput]::Type($Text)
+                Write-Output "profile ${p}: typed $($Text.Length) characters"
+            }
+            Start-Sleep -Milliseconds 200
+        } finally {
+            if (-not $KeepFocus) { [VrcInput]::Restore($previous) }
+        }
     }
     "screenshot" {
         if ($profileNumbers.Count -eq 0) { throw "screenshot needs -Profiles" }
