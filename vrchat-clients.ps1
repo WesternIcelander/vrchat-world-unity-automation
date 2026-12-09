@@ -7,15 +7,23 @@
 #   & $script clients                  # the running clients: pid, profile, account, log
 #   & $script logs [-Minutes 30]       # each recent output log, its profile and account
 #   & $script settings [-Enable]       # VRChat's OSC and "Allow Untrusted URLs" settings; -Enable turns both on
+#   & $script osc -Profiles 2 -Address /input/MoveForward -Value 1 [-HoldSeconds 1]   # OSC input to a client
 #
 # The settings are global (every profile and account), in HKCU\Software\VRChat\VRChat. Each client reads them when it
-# starts (its log says "Allow untrusted URLs:", shown by `clients` as urls; its "OSC enabled:" line didn't match whether OSC ran), and a running client may write
-# its own value back when it closes. Turning them on is the developer's to allow: ask before -Enable.
+# starts (its log says "Allow untrusted URLs:", shown by `clients` as urls; its "OSC enabled:" line didn't match
+# whether OSC ran), and a running client may write its own value back when it closes. Turning them on is the
+# developer's to allow: ask before -Enable.
+#
+# OSC: each client this starts listens on its own port, 9010 + 10 × profile (profile 2: 9030), and sends to the next
+# one (9031): `--osc=<in>:127.0.0.1:<out>`. A client started otherwise (e.g. the developer's own) keeps VRChat's 9000.
+# `osc` sends one message to each profile's port: -Value is an int ("1"), a float ("0.5"), true/false, or else a
+# string. With -HoldSeconds, an int or float is sent back to 0 after that long (a button released, an axis centred).
+# /chatbox/input gets the string and True (send it at once, without the keyboard).
 #
 # Clients start on desktop (--no-vr) unless their profile is in -VrProfiles. Stopping asks each client to close
 # (taskkill without /F) and forces it after -WaitSeconds.
 param(
-    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "stop", "clients", "logs", "settings")][string]$Action,
+    [Parameter(Mandatory = $true, Position = 0)][ValidateSet("start", "stop", "clients", "logs", "settings", "osc")][string]$Action,
     [string[]]$Profiles = @(),
     [string[]]$VrProfiles = @(),
     [string]$Url = "",
@@ -23,8 +31,57 @@ param(
     [int]$WaitSeconds = 15,
     [string]$Launcher = "C:\Program Files (x86)\Steam\steamapps\common\VRChat\launch.exe",
     [string]$LogFolder = "$env:USERPROFILE\AppData\LocalLow\VRChat\VRChat",
-    [switch]$Enable
+    [switch]$Enable,
+    [string]$Address = "",
+    [string]$Value = "",
+    [double]$HoldSeconds = 0
 )
+
+# OSC ports of a client this script started: it listens on the first, and sends to the second.
+function Get-OscPorts([int]$profileNumber) {
+    $in = 9010 + 10 * $profileNumber
+    @($in, ($in + 1))
+}
+
+# An OSC message: the address and type tags as 4-byte-padded strings, then big-endian arguments.
+function New-OscPacket([string]$address, [object[]]$arguments) {
+    $bytes = New-Object System.Collections.Generic.List[byte]
+    function Add-String($text) {
+        $b = [Text.Encoding]::UTF8.GetBytes($text)
+        $bytes.AddRange($b)
+        $pad = 4 - ($b.Length % 4)
+        for ($i = 0; $i -lt $pad; $i++) { $bytes.Add(0) }
+    }
+    function Add-BigEndian([byte[]]$b) {
+        if ([BitConverter]::IsLittleEndian) { [array]::Reverse($b) }
+        $bytes.AddRange($b)
+    }
+    Add-String $address
+    $tags = ","
+    foreach ($a in $arguments) {
+        if ($a -is [bool]) { $tags += $(if ($a) { "T" } else { "F" }) }
+        elseif ($a -is [int]) { $tags += "i" }
+        elseif ($a -is [single] -or $a -is [double]) { $tags += "f" }
+        else { $tags += "s" }
+    }
+    Add-String $tags
+    foreach ($a in $arguments) {
+        if ($a -is [bool]) { continue }
+        elseif ($a -is [int]) { Add-BigEndian ([BitConverter]::GetBytes([int]$a)) }
+        elseif ($a -is [single] -or $a -is [double]) { Add-BigEndian ([BitConverter]::GetBytes([single]$a)) }
+        else { Add-String ([string]$a) }
+    }
+    , $bytes.ToArray()
+}
+
+# -Value as a typed OSC argument.
+function ConvertTo-OscValue([string]$text) {
+    if ($text -match '^-?\d+$') { return [int]$text }
+    if ($text -match '^-?\d*\.\d+$') { return [single]::Parse($text, [Globalization.CultureInfo]::InvariantCulture) }
+    if ($text -eq "true") { return $true }
+    if ($text -eq "false") { return $false }
+    $text
+}
 
 $registryKey = "HKCU:\Software\VRChat\VRChat"
 $settingValues = [ordered]@{ "OSC" = "VRC_INPUT_OSC_h1104161515"; "Allow Untrusted URLs" = "VRC_ALLOW_UNTRUSTED_URL_h3795044449" }
@@ -102,6 +159,8 @@ switch ($Action) {
         foreach ($p in $profileNumbers) {
             $arguments = @("--profile=$p")
             if ($vrProfileNumbers -notcontains $p) { $arguments += "--no-vr" }
+            $ports = Get-OscPorts $p
+            $arguments += "--osc=$($ports[0]):127.0.0.1:$($ports[1])"
             $arguments += "`"$Url`""
             Start-Process -FilePath $Launcher -ArgumentList $arguments
             Write-Output "started profile $p"
@@ -139,6 +198,31 @@ switch ($Action) {
                 Write-Output ("$($_.FullName)`tprofile $($info.Profile)`t$($info.Account)`t" +
                     $_.LastWriteTime.ToString('HH:mm:ss'))
             }
+    }
+    "osc" {
+        if ($Address -eq "" -or $profileNumbers.Count -eq 0) { throw "osc needs -Profiles and -Address (and -Value)" }
+        $argument = ConvertTo-OscValue $Value
+        $arguments = @($argument)
+        if ($Address -eq "/chatbox/input") { $arguments = @([string]$Value, $true) }
+        $udp = New-Object Net.Sockets.UdpClient
+        try {
+            foreach ($p in $profileNumbers) {
+                $port = (Get-OscPorts $p)[0]
+                $packet = New-OscPacket $Address $arguments
+                [void]$udp.Send($packet, $packet.Length, "127.0.0.1", $port)
+                Write-Output "profile ${p}: sent $Address $($arguments -join ' ') to port $port"
+            }
+            if ($HoldSeconds -gt 0 -and ($argument -is [int] -or $argument -is [single])) {
+                Start-Sleep -Milliseconds ([int]($HoldSeconds * 1000))
+                $zero = if ($argument -is [int]) { [int]0 } else { [single]0 }
+                foreach ($p in $profileNumbers) {
+                    $port = (Get-OscPorts $p)[0]
+                    $packet = New-OscPacket $Address @($zero)
+                    [void]$udp.Send($packet, $packet.Length, "127.0.0.1", $port)
+                }
+                Write-Output "released after $HoldSeconds s ($Address 0)"
+            }
+        } finally { $udp.Close() }
     }
     "settings" {
         if ($Enable) {
