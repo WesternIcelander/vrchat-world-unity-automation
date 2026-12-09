@@ -511,11 +511,13 @@ public static class EditorTrigger {
                     vr = true;
                 } else if (word == "harness") {
                     withHarness = true;
+                } else if (word == "force") {
+                    // trigger.ps1's check for clients already on profiles 0…n-1 was overridden; nothing to do here.
                 } else if (int.TryParse(word, out number) && number >= 0 && number <= 8) {
                     clients = number;
                 } else {
                     outcome = "buildtest: unknown argument " + word
-                        + " (give the number of clients, 0 to 8, vr and/or harness)";
+                        + " (give the number of clients, 0 to 8, vr, harness and/or force)";
                     return;
                 }
             }

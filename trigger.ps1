@@ -107,6 +107,26 @@ if ($Resume) {
 } else {
     $Commands = @($Commands | Where-Object { $_ -and $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
     if ($Commands.Count -eq 0) { throw "give at least one command, e.g. refresh (or -Resume)" }
+    # The SDK's Build & Test starts profiles 0, 1, 2…: a client already running on one of those (often the
+    # developer's own) would get a second client on its account. So buildtest isn't queued then, unless it says force.
+    foreach ($command in $Commands) {
+        $words = @($command -split '\s+')
+        if ($words[0] -ne "buildtest" -or $words -contains "force") { continue }
+        $count = 1
+        foreach ($w in $words[1..($words.Count)]) { if ($w -match '^\d+$') { $count = [int]$w } }
+        if ($count -eq 0) { continue }
+        $busy = @(& (Join-Path $PSScriptRoot "vrchat-clients.ps1") clients | ForEach-Object {
+            if ($_ -match "^pid (\d+)\tprofile (\d+)\t([^\t]*)" -and [int]$Matches[2] -lt $count) {
+                "profile $($Matches[2]) ($($Matches[3]), pid $($Matches[1]))"
+            }
+        })
+        if ($busy.Count -gt 0) {
+            Write-Output ("$command`: not queued: Build & Test would start profiles 0 to $($count - 1), and a client " +
+                "already runs on $($busy -join ', '); it may be the developer's. Close it, or ask the developer and " +
+                "add force to start anyway. Nothing was queued.")
+            exit 1
+        }
+    }
     $lines = Get-LogLines
     $seen = if ($null -ne $lines) { $lines.Count } else { 0 }
     New-Item -ItemType Directory -Force $folder | Out-Null
