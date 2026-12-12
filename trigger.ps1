@@ -72,14 +72,27 @@ function Get-Outcome($verb, $line) {
             if ($line -eq "buildtest: done") { "done" }
             elseif ($line -like "buildtest failed*") { "failed" }
             elseif ($line -like "buildtest: *" -and $line -notlike "buildtest: building *" -and
-                $line -notlike "buildtest: test harness *") { "failed" }
+                $line -notlike "buildtest: test harness *" -and $line -notlike "buildtest: couldn't turn on *") { "failed" }
         }
+        "buildreload" {
+            if ($line -like "buildreload: done*") { "done" }
+            elseif ($line -like "buildreload failed*") { "failed" }
+            elseif ($line -like "buildreload: *" -and $line -notlike "buildreload: building *" -and
+                $line -notlike "buildreload: test harness *") { "failed" }
+        }
+        "testlast" {
+            if ($line -eq "testlast: done") { "done" }
+            elseif ($line -like "testlast failed*") { "failed" }
+            elseif ($line -like "testlast: *" -and $line -notlike "testlast: starting *" -and
+                $line -notlike "testlast: couldn't turn on *") { "failed" }
+        }
+        "reloadlast" { if ($line -like "reloadlast: done*") { "done" } elseif ($line -like "reloadlast: *") { "failed" } }
     }
 }
 
 function Get-Timeout($command) {
     $parts = $command -split ' ', 3
-    if ($parts[0] -eq "upload" -or $parts[0] -eq "platform" -or $parts[0] -eq "buildtest") { return 1800 }
+    if ($parts[0] -in @("upload", "platform", "buildtest", "buildreload", "testlast")) { return 1800 }
     if ($parts[0] -eq "play" -and $parts.Count -gt 1 -and $parts[1] -match '^\d+(\.\d+)?$') {
         return $TimeoutSeconds + [double]$parts[1]
     }
@@ -108,10 +121,11 @@ if ($Resume) {
     $Commands = @($Commands | Where-Object { $_ -and $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
     if ($Commands.Count -eq 0) { throw "give at least one command, e.g. refresh (or -Resume)" }
     # The SDK's Build & Test starts profiles 0, 1, 2…: a client already running on one of those (often the
-    # developer's own) would get a second client on its account. So buildtest isn't queued then, unless it says force.
+    # developer's own) would get a second client on its account. So buildtest (or testlast, which starts clients the
+    # same way) isn't queued then, unless it says force.
     foreach ($command in $Commands) {
         $words = @($command -split '\s+')
-        if ($words[0] -ne "buildtest" -or $words -contains "force") { continue }
+        if ($words[0] -notin @("buildtest", "testlast") -or $words -contains "force") { continue }
         $count = 1
         foreach ($w in $words[1..($words.Count)]) { if ($w -match '^\d+$') { $count = [int]$w } }
         if ($count -eq 0) { continue }

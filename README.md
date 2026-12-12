@@ -17,7 +17,7 @@ How it all works: `SKILL.md`.
 ## Scripts
 
 - `install.ps1`: installs or updates the editor trigger and the test harness in a project.
-- `trigger.ps1`: queues editor commands (refresh, menu, play, save, platform, login, upload, buildtest, …) and waits for their outcomes; stops on a dialog waiting for an answer (exit 3) and resumes with `-Resume`.
+- `trigger.ps1`: queues editor commands (refresh, menu, play, save, platform, login, upload, buildtest, buildreload, testlast, reloadlast, …) and waits for their outcomes; stops on a dialog waiting for an answer (exit 3) and resumes with `-Resume`.
 - `harness.ps1`: the test harness's server, and sends commands to running clients (teleport, Udon events, variables) and reads their status. Needs "Allow Untrusted URLs" on in VRChat.
 - `dialogs.ps1`: lists the open dialogs of a project's Unity editor, or presses a button on one.
 - `notify.ps1`: shows a Windows notification.

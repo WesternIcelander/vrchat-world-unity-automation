@@ -33,7 +33,12 @@ using VRC.SDKBase.Editor.Elements;
 //                                    its PipelineManager), as the VRChat SDK control panel's Build and Upload does;
 //                                    with harness, the test harness is built in (a test upload)
 //   buildtest [<clients>] [vr] [harness]   build the open scene and start local test clients on it (desktop unless
-//                                    vr), as the control panel's Build & Test does; harness builds the test harness in
+//                                    vr), as the control panel's Build & Test does; harness builds the test harness in;
+//                                    the clients start with world reload on
+//   buildreload [harness]            build the open scene without starting clients (Build & Reload): running test
+//                                    clients with world reload on load it by themselves
+//   testlast [<clients>] [vr]        start local test clients on the last build, without building (Test Last Build)
+//   reloadlast                       have running test clients load the last build again (Reload Last Build)
 // A modal dialog (e.g. an editor script's error dialog) stops the editor, and so the queue, until someone closes it.
 // Entering Play Mode, compiling and switching platform reload the domain, so the state of a command in progress is kept
 // in SessionState. `login` and `upload` are compiled only with the VRChat Worlds SDK (VRC_WORLDS_SDK, set by the
@@ -178,12 +183,19 @@ public static class EditorTrigger {
             case "platform":
                 StartPlatform(arg, now);
                 break;
+            case "reloadlast":
+                ReloadLast();
+                break;
             case "login":
             case "upload":
             case "buildtest":
+            case "buildreload":
+            case "testlast":
 #if VRC_WORLDS_SDK && UDON
                 if (verb == "login") Login();
                 else if (verb == "upload") Upload(arg);
+                else if (verb == "buildreload") BuildReload(arg);
+                else if (verb == "testlast") TestLast(arg);
                 else BuildTest(arg);
 #else
                 Log(verb + ": needs the VRChat Worlds SDK (com.vrchat.worlds) and the UDON define for this platform");
@@ -497,30 +509,17 @@ public static class EditorTrigger {
     // they start on desktop), and "harness" to build the test harness in (see AddHarness). These set the panel's own
     // "Number of Clients" and "Force Non-VR" settings, which stay set afterwards. The SDK launches the clients itself,
     // with profiles 0, 1, 2… in turn.
+    // The clients are started with the panel's "Enable World Reload" on (VRCSettings.WatchWorlds, which also stays
+    // set), so `buildreload` and `reloadlast` can load a new build into them later.
     static async void BuildTest(string arg) {
         BeginSdk("buildtest");
         bool harness = false;
         string outcome = null;
         try {
-            int clients = 1;
-            bool vr = false;
-            bool withHarness = false;
-            foreach (string word in arg.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
-                int number;
-                if (word == "vr") {
-                    vr = true;
-                } else if (word == "harness") {
-                    withHarness = true;
-                } else if (word == "force") {
-                    // trigger.ps1's check for clients already on profiles 0…n-1 was overridden; nothing to do here.
-                } else if (int.TryParse(word, out number) && number >= 0 && number <= 8) {
-                    clients = number;
-                } else {
-                    outcome = "buildtest: unknown argument " + word
-                        + " (give the number of clients, 0 to 8, vr, harness and/or force)";
-                    return;
-                }
-            }
+            int clients;
+            bool vr, withHarness;
+            outcome = ParseClients("buildtest", arg, true, out clients, out vr, out withHarness);
+            if (outcome != null) return;
             if (!await EnsureLoggedIn("buildtest")) return;
             IVRCSdkWorldBuilderApi builder;
             if (!VRCSdkControlPanel.TryGetBuilder(out builder)) {
@@ -529,10 +528,8 @@ public static class EditorTrigger {
             }
             outcome = CheckBuilder(builder, "buildtest");
             if (outcome != null) return;
-            if (!SetSdkSetting("NumClients", clients) || !SetSdkSetting("ForceNoVR", !vr)) {
-                outcome = "buildtest: can't set the SDK's Build & Test settings (VRCSettings.NumClients, ForceNoVR)";
-                return;
-            }
+            outcome = SetClientSettings("buildtest", clients, vr);
+            if (outcome != null) return;
             if (withHarness) {
                 outcome = AddHarness("buildtest");
                 if (outcome != null) return;
@@ -553,6 +550,160 @@ public static class EditorTrigger {
             EndSdk();
         }
     }
+
+    // Builds the open scene without starting clients, as the control panel's Build & Reload does: test clients started
+    // with world reload on (buildtest, testlast) load the new build by themselves. "harness" builds the test harness in.
+    static async void BuildReload(string arg) {
+        BeginSdk("buildreload");
+        bool harness = false;
+        string outcome = null;
+        try {
+            if (arg != "" && arg != "harness") {
+                outcome = "buildreload: unknown argument " + arg + " (only harness)";
+                return;
+            }
+            if (!await EnsureLoggedIn("buildreload")) return;
+            IVRCSdkWorldBuilderApi builder;
+            if (!VRCSdkControlPanel.TryGetBuilder(out builder)) {
+                outcome = "buildreload: the control panel has no world builder";
+                return;
+            }
+            outcome = CheckBuilder(builder, "buildreload");
+            if (outcome != null) return;
+            if (arg == "harness") {
+                outcome = AddHarness("buildreload");
+                if (outcome != null) return;
+                harness = true;
+            } else {
+                KeepHarness(false);
+            }
+            Log("buildreload: building " + SceneManager.GetActiveScene().name + " for the running test clients"
+                + (harness ? " with the test harness" : ""));
+            SetTestBuildType();
+            string path = await builder.Build();
+            outcome = "buildreload: done (" + path + ")";
+        } catch (Exception e) {
+            outcome = "buildreload failed: " + e.GetType().Name + ": " + FirstLine(e.Message);
+        } finally {
+            if (harness) RemoveHarness("buildreload");
+            if (outcome != null) Log(outcome);
+            EndSdk();
+        }
+    }
+
+    // Starts local test clients on the last build without building, as the control panel's Test Last Build does.
+    // Arguments as buildtest's, without harness: the last build has the harness or not.
+    static async void TestLast(string arg) {
+        BeginSdk("testlast");
+        string outcome = null;
+        try {
+            int clients;
+            bool vr, withHarness;
+            outcome = ParseClients("testlast", arg, false, out clients, out vr, out withHarness);
+            if (outcome != null) return;
+            if (clients == 0) {
+                outcome = "testlast: give at least 1 client";
+                return;
+            }
+            string last = LastBuildPath();
+            if (last == null) {
+                outcome = "testlast: no last build in this Unity session (buildtest or buildreload first)";
+                return;
+            }
+            if (!await EnsureLoggedIn("testlast")) return;
+            IVRCSdkWorldBuilderApi builder;
+            if (!VRCSdkControlPanel.TryGetBuilder(out builder)) {
+                outcome = "testlast: the control panel has no world builder";
+                return;
+            }
+            outcome = SetClientSettings("testlast", clients, vr);
+            if (outcome != null) return;
+            Log("testlast: starting " + clients + (clients == 1 ? " client" : " clients")
+                + (vr ? " (VR allowed)" : " on desktop") + " on " + last);
+            await builder.TestLastBuild();
+            outcome = "testlast: done";
+        } catch (Exception e) {
+            outcome = "testlast failed: " + e.GetType().Name + ": " + FirstLine(e.Message);
+        } finally {
+            if (outcome != null) Log(outcome);
+            EndSdk();
+        }
+    }
+
+    // The SDK's last built world file in this Unity session (what testlast starts), or null when there's none.
+    static string LastBuildPath() {
+        string path = SessionState.GetString("VRC.SDK3.Editor_patToLastBuild", "");
+        return path != "" && File.Exists(path) ? path : null;
+    }
+
+    // Parses "[<clients>] [vr] [harness] [force]" (harness only when allowHarness). Null when fine, else the outcome.
+    static string ParseClients(string verb, string arg, bool allowHarness, out int clients, out bool vr,
+        out bool harness) {
+        clients = 1;
+        vr = false;
+        harness = false;
+        foreach (string word in arg.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) {
+            int number;
+            if (word == "vr") {
+                vr = true;
+            } else if (word == "harness" && allowHarness) {
+                harness = true;
+            } else if (word == "force") {
+                // trigger.ps1's check for clients already on profiles 0…n-1 was overridden; nothing to do here.
+            } else if (int.TryParse(word, out number) && number >= 0 && number <= 8) {
+                clients = number;
+            } else {
+                return verb + ": unknown argument " + word + " (give the number of clients, 0 to 8, vr, "
+                    + (allowHarness ? "harness " : "") + "and/or force)";
+            }
+        }
+        return null;
+    }
+
+    // Sets the panel's "Number of Clients", "Force Non-VR" and "Enable World Reload". Null when set, else the outcome.
+    static string SetClientSettings(string verb, int clients, bool vr) {
+        if (!SetSdkSetting("NumClients", clients) || !SetSdkSetting("ForceNoVR", !vr)) {
+            return verb + ": can't set the SDK's Build & Test settings (VRCSettings.NumClients, ForceNoVR)";
+        }
+        if (!SetSdkSetting("WatchWorlds", true)) {
+            Log(verb + ": couldn't turn on Enable World Reload (VRCSettings.WatchWorlds); buildreload won't reach "
+                + "these clients");
+        }
+        return null;
+    }
+
+    // Sets VRC_SdkBuilder.ActiveBuildType to Test, as the control panel's Build & Reload does before it builds. Found
+    // by name, as it isn't public API; if it's gone, the build goes ahead anyway.
+    static void SetTestBuildType() {
+        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
+            if (!assembly.GetName().Name.StartsWith("VRCSDKBase-Editor")) continue;
+            foreach (Type type in assembly.GetTypes()) {
+                if (type.Name != "VRC_SdkBuilder") continue;
+                MemberInfo[] members = type.GetMember("ActiveBuildType", BindingFlags.Public | BindingFlags.Static);
+                Type buildType = type.GetNestedType("BuildType");
+                if (members.Length == 0 || buildType == null) return;
+                object test = Enum.Parse(buildType, "Test");
+                if (members[0] is PropertyInfo) ((PropertyInfo)members[0]).SetValue(null, test);
+                else if (members[0] is FieldInfo) ((FieldInfo)members[0]).SetValue(null, test);
+                return;
+            }
+        }
+    }
+#endif
+
+    // Has the test clients started with world reload on load the last build again, as the control panel's Reload Last
+    // Build does: they watch the world file, so this updates its time. No SDK sign-in needed.
+    static void ReloadLast() {
+        string path = EditorPrefs.GetString("lastVRCPath", "");
+        if (path == "" || !File.Exists(path)) {
+            Log("reloadlast: no last build to reload (buildtest or buildreload first)");
+            return;
+        }
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+        Log("reloadlast: done (" + path + ")");
+    }
+
+#if VRC_WORLDS_SDK && UDON
 
     // The builder finds the scene's descriptor only when the control panel draws it, which it doesn't with Unity in
     // the background: IsValidBuilder does the same lookup. Null when the scene can be built, else the outcome line.
