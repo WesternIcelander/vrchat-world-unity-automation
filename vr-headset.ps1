@@ -13,7 +13,7 @@
 #   & $vr ctl ctrl right aim 0 -10     # point the right controller 10 degrees lower
 #   & $vr ctl ctrl right button trigger click     # also grip, a, b, x, y, system; press / release / click
 #   & $vr ctl ctrl left joystick 0 1   # persists until changed
-#   & $vr ctl screenshot <out.png> --wait-new-frame   # the headset's view (left eye)
+#   & $vr ctl screenshot <out.png> --wait-new-frame   # the headset's view (left eye; add --both for both eyes side by side)
 #   & $vr ctl status                   # head pose and controller offsets
 #   & $vr dashboard [show]             # hides (or shows) SteamVR's dashboard, which covers the view and takes input
 #
